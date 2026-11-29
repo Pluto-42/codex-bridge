@@ -7,6 +7,11 @@ import pathlib
 import shutil
 import subprocess
 import sys
+import uuid
+
+from desktop_bridge import (
+    DESKTOP_APP, HistoryClient, desktop_command, desktop_lock, read_history, send_desktop, thread_url,
+)
 
 
 DEFAULT_SCRATCH_ROOT = (
@@ -47,6 +52,18 @@ def resolve_codex_binary(explicit_path: str | None = None) -> pathlib.Path:
     if which_path:
         return pathlib.Path(which_path).resolve()
     searched.append("PATH:codex")
+
+    mac_candidates = [
+        pathlib.Path("/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex"),
+        pathlib.Path("/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex"),
+        pathlib.Path.home() / "Applications" / "ChatGPT.app" / "Contents" / "Resources" / "codex-cli" / "bin" / "codex",
+        pathlib.Path("/Applications/Codex.app/Contents/Resources/codex-cli/bin/codex"),
+        pathlib.Path.home() / ".codex" / ".sandbox-bin" / "codex",
+    ]
+    for candidate in mac_candidates:
+        searched.append(str(candidate))
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return candidate.resolve()
 
     local_app_data = os.environ.get("LOCALAPPDATA")
     if local_app_data:
@@ -91,10 +108,12 @@ def load_session_state(session_file: pathlib.Path) -> dict:
 
 def save_session_state(session_file: pathlib.Path, state: dict) -> None:
     state["updated_at"] = datetime.datetime.now().astimezone().isoformat()
-    session_file.write_text(
-        json.dumps(state, ensure_ascii=False, indent=2) + "\n",
-        encoding="utf-8",
-    )
+    staged = session_file.with_name(f".session-{uuid.uuid4().hex}.json")
+    try:
+        staged.write_text(json.dumps(state, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        staged.replace(session_file)
+    finally:
+        staged.unlink(missing_ok=True)
 
 
 def parse_events_jsonl(events_text: str) -> tuple[str | None, list[str]]:
@@ -167,10 +186,8 @@ def build_codex_command(
 
 
 def default_session_dir(cwd: pathlib.Path) -> pathlib.Path:
-    stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
-    if (cwd / ".git").exists():
-        return cwd / ".codex-bridge" / f"session-{stamp}"
-    return DEFAULT_SCRATCH_ROOT / f"session-{stamp}"
+    stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+    return cwd / ".codex-bridge" / f"session-{stamp}"
 
 
 def cmd_check(args: argparse.Namespace) -> int:
@@ -188,6 +205,11 @@ def cmd_check(args: argparse.Namespace) -> int:
         "version": completed.stdout.strip(),
         "python_version": sys.version.split()[0],
     }
+    if not args.exec:
+        payload["desktop"] = DESKTOP_APP
+        payload["desktop_permissions"] = desktop_command("status")["permissions"]
+        if payload["desktop_permissions"]["accessibility"]["state"] != "granted":
+            raise PermissionError("请为运行 Gemini 的宿主应用授予系统辅助功能权限")
     print(json.dumps(payload, ensure_ascii=False, indent=2))
     return 0
 
@@ -209,6 +231,8 @@ def cmd_send(args: argparse.Namespace) -> int:
     message_text = raw_message.decode("utf-8")
     if not message_text.strip():
         raise ValueError("待发送消息内容为空")
+    if args.timeout <= 0:
+        raise ValueError("--timeout 必须大于零")
 
     session_dir = (
         pathlib.Path(args.session_dir).expanduser().resolve()
@@ -216,8 +240,17 @@ def cmd_send(args: argparse.Namespace) -> int:
         else default_session_dir(cwd)
     )
     session_dir.mkdir(parents=True, exist_ok=True)
+    with desktop_lock(session_dir / "session.lock"):
+        return send_locked(args, codex_bin, cwd, message_text, session_dir)
+
+
+def send_locked(args, codex_bin, cwd, message_text, session_dir) -> int:
     session_file = session_dir / "session.json"
     state = load_session_state(session_file)
+    if state.get("cwd") and pathlib.Path(state["cwd"]).resolve() != cwd:
+        raise ValueError("此桥接目录已绑定其他项目，请使用该项目对应的 --session-dir")
+
+    backend = "exec" if args.exec else "desktop"
 
     effective_thread_id = args.thread_id or state.get("codex_thread_id")
     turn_number = len(state["turns"]) + 1
@@ -230,8 +263,81 @@ def cmd_send(args: argparse.Namespace) -> int:
 
     # 逐字落盘发送内容并计算校验值
     request_bytes = message_text.encode("utf-8")
-    request_file.write_bytes(request_bytes)
     request_hash = sha256_bytes(request_bytes)
+    if state.get("pending") and state["pending"]["request_sha256"] != request_hash:
+        raise ValueError("上一条消息仍待核实，请使用原消息文件续接")
+    request_file.write_bytes(request_bytes)
+
+    if not args.exec:
+        if args.model or args.reasoning_effort or args.image or args.output_schema or args.require_git_repo:
+            raise ValueError("桌面模式沿用原聊天设置。请在桌面端选择模型，在交接正文中引用附件与输出要求")
+        if state.get("backend") == "desktop" and args.thread_id not in (None, state.get("codex_thread_id")):
+            raise ValueError("桥接目录已绑定其他聊天，请为所选聊天创建独立的桥接目录")
+        codex_turn_id = None
+        final_thread_id, codex_turn_id = send_desktop(
+            args, codex_bin, cwd, session_dir, state, request_file, response_file,
+            lambda: save_session_state(session_file, state), DEFAULT_SCRATCH_ROOT / "desktop.lock",
+        )
+    else:
+        if state.get("backend") == "desktop" or state.get("pending"):
+            raise ValueError("--exec 仅支持非交互会话，请为其使用独立的桥接目录")
+        if effective_thread_id:
+            with HistoryClient(codex_bin, cwd) as history:
+                thread = history.thread(effective_thread_id)
+                if thread["source"] != "exec" or pathlib.Path(thread["cwd"]).resolve() != cwd:
+                    raise ValueError("--exec 仅支持指定项目中的非交互会话")
+        final_thread_id = send_exec(
+            args, codex_bin, cwd, effective_thread_id, request_bytes, response_file, events_file, stderr_file,
+        )
+        codex_turn_id = None
+
+    response_bytes = response_file.read_bytes()
+    if not response_bytes.decode("utf-8").strip():
+        raise RuntimeError("Codex 生成的回复文件为空")
+    response_hash = sha256_bytes(response_bytes)
+    turn_record = {
+        "turn": turn_number,
+        "timestamp": datetime.datetime.now().astimezone().isoformat(),
+        "mode": "resume" if effective_thread_id else "new",
+        "backend": backend,
+        "sandbox": args.sandbox if args.exec else None,
+        "requested_scope": None if args.exec else args.sandbox,
+        "model": args.model,
+        "reasoning_effort": args.reasoning_effort,
+        "codex_turn_id": codex_turn_id,
+        "request_file": str(request_file),
+        "request_sha256": request_hash,
+        "request_bytes": len(request_bytes),
+        "response_file": str(response_file),
+        "response_sha256": response_hash,
+        "response_bytes": len(response_bytes),
+        "events_file": str(events_file) if args.exec else None,
+        "stderr_file": str(stderr_file) if args.exec else None,
+        "exit_code": 0,
+    }
+
+    state["codex_thread_id"] = final_thread_id
+    state["cwd"] = str(cwd)
+    state["backend"] = backend
+    state["sandbox"] = args.sandbox if args.exec else None
+    if args.model:
+        state["model"] = args.model
+    state["turns"].append(turn_record)
+    save_session_state(session_file, state)
+
+    receipt = {
+        "status": "ok",
+        "session_dir": str(session_dir),
+        "session_file": str(session_file),
+        "codex_thread_id": final_thread_id,
+        "chat_url": thread_url(final_thread_id) if not args.exec else None,
+        **turn_record,
+    }
+    print(json.dumps(receipt, ensure_ascii=False, indent=2))
+    return 0
+
+
+def send_exec(args, codex_bin, cwd, effective_thread_id, request_bytes, response_file, events_file, stderr_file):
 
     cmd = build_codex_command(
         codex_bin=codex_bin,
@@ -269,76 +375,38 @@ def cmd_send(args: argparse.Namespace) -> int:
     final_thread_id = parsed_thread_id or effective_thread_id
 
     if completed.returncode != 0:
-        failure = {
-            "status": "error",
-            "exit_code": completed.returncode,
-            "session_dir": str(session_dir),
-            "codex_thread_id": final_thread_id,
-            "turn": turn_number,
-            "request_file": str(request_file),
-            "events_file": str(events_file),
-            "stderr_file": str(stderr_file),
-            "event_errors": event_errors,
-            "stderr_tail": stderr_bytes.decode("utf-8", errors="replace")[-2000:],
-        }
-        print(json.dumps(failure, ensure_ascii=False, indent=2), file=sys.stderr)
-        return completed.returncode
+        raise RuntimeError(f"Codex CLI 退出 {completed.returncode}，事件：{event_errors}，日志：{stderr_file}")
 
     if not response_file.is_file():
         raise FileNotFoundError(
             f"Codex 返回成功但未生成回复文件: {response_file}，请检查事件日志: {events_file}"
         )
 
-    response_bytes = response_file.read_bytes()
-    response_text = response_bytes.decode("utf-8")
-    if not response_text.strip():
-        raise RuntimeError(
-            f"Codex 生成的回复文件为空: {response_file}，请检查事件日志: {events_file}"
-        )
-    response_hash = sha256_bytes(response_bytes)
+    if not final_thread_id:
+        raise RuntimeError(f"未找到 Codex CLI 会话 ID，请查看 {events_file}")
+    return final_thread_id
 
-    turn_record = {
-        "turn": turn_number,
-        "timestamp": datetime.datetime.now().astimezone().isoformat(),
-        "mode": "resume" if effective_thread_id else "new",
-        "sandbox": args.sandbox,
-        "model": args.model,
-        "reasoning_effort": args.reasoning_effort,
-        "request_file": str(request_file),
-        "request_sha256": request_hash,
-        "request_bytes": len(request_bytes),
-        "response_file": str(response_file),
-        "response_sha256": response_hash,
-        "response_bytes": len(response_bytes),
-        "events_file": str(events_file),
-        "stderr_file": str(stderr_file),
-        "exit_code": completed.returncode,
-    }
 
-    state["codex_thread_id"] = final_thread_id
-    state["cwd"] = str(cwd)
-    state["sandbox"] = args.sandbox
-    if args.model:
-        state["model"] = args.model
-    state["turns"].append(turn_record)
-    save_session_state(session_file, state)
-
-    receipt = {
-        "status": "ok",
-        "session_dir": str(session_dir),
-        "session_file": str(session_file),
-        "codex_thread_id": final_thread_id,
-        "turn": turn_number,
-        "mode": turn_record["mode"],
-        "request_file": str(request_file),
-        "request_sha256": request_hash,
-        "request_bytes": len(request_bytes),
-        "response_file": str(response_file),
-        "response_sha256": response_hash,
-        "response_bytes": len(response_bytes),
-        "events_file": str(events_file),
-    }
-    print(json.dumps(receipt, ensure_ascii=False, indent=2))
+def cmd_history(args: argparse.Namespace) -> int:
+    codex_bin = resolve_codex_binary(args.codex_bin)
+    state = {}
+    if args.session_dir:
+        session_file = pathlib.Path(args.session_dir).expanduser().resolve() / "session.json"
+        if not session_file.is_file():
+            raise FileNotFoundError(f"未找到桥接记录：{session_file}")
+        state = load_session_state(session_file)
+    cwd = pathlib.Path(args.cwd or state.get("cwd") or os.getcwd()).expanduser().resolve()
+    thread_id = args.thread_id or state.get("codex_thread_id")
+    if not thread_id:
+        raise ValueError("未找到已绑定的桌面聊天 ID")
+    data = read_history(codex_bin, cwd, thread_id, args.after)
+    output = json.dumps(data, ensure_ascii=False, indent=2) + "\n"
+    if args.output:
+        path = pathlib.Path(args.output).expanduser().resolve()
+        path.write_bytes(output.encode("utf-8"))
+        print(json.dumps({"thread_id": thread_id, "history_file": str(path), "turn_count": len(data["turns"])}, ensure_ascii=False))
+    else:
+        print(output, end="")
     return 0
 
 
@@ -348,6 +416,10 @@ def cmd_status(args: argparse.Namespace) -> int:
     if not session_file.is_file():
         raise FileNotFoundError(f"未找到会话状态文件: {session_file}")
     state = load_session_state(session_file)
+    chat_id = state.get("codex_thread_id") if state.get("backend") == "desktop" else None
+    chat_id = (state.get("pending") or {}).get("thread_id") or chat_id
+    if chat_id:
+        state["chat_url"] = thread_url(chat_id)
     print(json.dumps(state, ensure_ascii=False, indent=2))
     return 0
 
@@ -376,6 +448,8 @@ def cmd_list(args: argparse.Namespace) -> int:
                 {
                     "session_dir": str(resolved.parent),
                     "codex_thread_id": state.get("codex_thread_id"),
+                    "backend": state.get("backend") or "exec",
+                    "chat_url": thread_url(state["codex_thread_id"]) if state.get("backend") == "desktop" else None,
                     "cwd": state.get("cwd"),
                     "turn_count": len(state.get("turns", [])),
                     "updated_at": state.get("updated_at"),
@@ -395,10 +469,13 @@ def build_parser() -> argparse.ArgumentParser:
     subparsers = parser.add_subparsers(dest="command", required=True)
 
     check_parser = subparsers.add_parser("check", help="检查本地 codex 可执行文件与版本")
+    check_parser.add_argument("--exec", action="store_true", help="只检查非交互 CLI 模式")
     check_parser.set_defaults(func=cmd_check)
 
     send_parser = subparsers.add_parser("send", help="经 UTF-8 文件发送消息并落盘完整回复")
+    send_parser.add_argument("--exec", action="store_true", help="明确使用独立的非交互 CLI 会话")
     send_parser.add_argument("--cwd", default=os.getcwd(), help="Codex 运行工作目录")
+    send_parser.add_argument("--project-name", help="新建聊天时用于核对的桌面项目名称，默认使用目录名称")
     send_parser.add_argument("--session-dir", help="会话目录，复用同一目录即可自动续接线程")
     send_parser.add_argument("--thread-id", help="手动指定需要续接的 Codex 线程 UUID")
     send_parser.add_argument(
@@ -410,7 +487,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--sandbox",
         choices=["read-only", "workspace-write", "danger-full-access"],
         default="read-only",
-        help="Codex 执行沙箱权限，默认 read-only",
+        help="桌面模式的请求范围，实际权限由目标聊天管理；--exec 下为沙箱权限",
     )
     send_parser.add_argument("--model", help="可选模型名称覆盖")
     send_parser.add_argument("--reasoning-effort", help="可选推理强度覆盖")
@@ -432,6 +509,15 @@ def build_parser() -> argparse.ArgumentParser:
         help="单轮调用超时秒数，默认 600",
     )
     send_parser.set_defaults(func=cmd_send)
+
+    history_parser = subparsers.add_parser("history", help="读取共享桌面聊天中双方可见的消息")
+    target = history_parser.add_mutually_exclusive_group(required=True)
+    target.add_argument("--session-dir", help="已绑定桌面聊天的桥接目录")
+    target.add_argument("--thread-id", help="桌面聊天 ID")
+    history_parser.add_argument("--cwd", help="目标聊天所属项目，默认取桥接记录或当前目录")
+    history_parser.add_argument("--after", help="只读取指定轮次之后的消息")
+    history_parser.add_argument("--output", help="将完整 UTF-8 JSON 写到该路径")
+    history_parser.set_defaults(func=cmd_history)
 
     status_parser = subparsers.add_parser("status", help="查看指定会话的轮次记录与校验值")
     status_parser.add_argument("--session-dir", required=True, help="会话目录路径")

@@ -1,11 +1,11 @@
 {
   "name": "codex-bridge",
   "displayName": "Codex Bridge",
-  "version": "1.0.0",
-  "description": "Lossless bidirectional information relay between Gemini and local OpenAI Codex CLI with UTF-8 file payloads, verbatim transcripts, and multi-turn session continuation.",
+  "version": "1.1.0",
+  "description": "Connect Gemini and the user to the same visible Codex desktop chat in a local project, send UTF-8 handoffs, and read the shared history and full replies.",
   "suggestedPrompts": [
     "把当前问题完整转交给 Codex，保留原文与文件路径并把回复原样带回",
-    "续接刚才的 Codex 会话，把最新进展与疑问发给对方并汇总完整回复",
-    "查看当前目录中最近的 Codex 互通会话记录与消息编号"
+    "在当前项目里续接同一个 Codex 聊天，读完我在桌面端的补充再把问题发给 Codex",
+    "查看当前项目已连接的 Codex 聊天和桌面打开链接"
   ]
 }

@@ -1,65 +1,25 @@
-# codex-bridge
+# Codex Bridge
 
-用于 Google Antigravity（Gemini）与本地 OpenAI Codex CLI 之间进行无损信息互通的插件与技能包。
+在 Google Antigravity（Gemini）中向当前本地项目的 Codex 桌面聊天发送交接。Gemini 和用户可以在同一个聊天中交替发送消息。桥接目录记录聊天 ID、回复、原始交接文件和 SHA-256 校验值。
 
-## 核心能力
+## 使用
 
-- **UTF-8 文件经标准输入传参**：通过 `codex exec -` 传输正文，规避 Windows PowerShell 引号、换行符、中文字符与 `$` 符号转义损坏。
-- **独立文件承接完整回复**：通过 `-o` 落盘完整回复并通过 `--json` 采集事件流，隔离终端进度输出与截断。
-- **多轮会话原生续接**：在 `session.json` 中记录 `codex_thread_id` 与每轮请求/回复的字节数和 SHA-256 校验值；复用同一 `--session-dir` 时自动调用 `codex exec resume` 续接线程。
-- **自动发现本机 `codex.exe`**：按 `--codex-bin`、`CODEX_BRIDGE_BIN`、`PATH`、`%LOCALAPPDATA%\OpenAI\Codex\bin\*\codex.exe`、`%USERPROFILE%\.codex\.sandbox-bin\codex.exe` 顺序定位最新可执行文件。
+在 Gemini 中说「用 codex-bridge 把这个问题发给当前项目的 Codex 桌面聊天」或提供已有聊天的 `codex://threads/<UUID>` 链接。
 
-## 目录结构
+终端也可以直接调用，`project`、`session` 和 `request` 分别是项目根目录、桥接目录和交接消息文件的绝对路径。
 
-```text
-codex-bridge/
-├── plugin.json
-├── README.md
-├── .gitignore
-└── skills/
-    └── codex-bridge/
-        ├── SKILL.md
-        ├── references/
-        │   └── handoff-protocol.md
-        └── scripts/
-            └── codex_bridge.py
+```bash
+bridge="$HOME/.gemini/config/plugins/codex-bridge/skills/codex-bridge/scripts/codex_bridge.py"
+python3 "$bridge" check
+python3 "$bridge" send --cwd "$project" --session-dir "$session" --message-file "$request"
+python3 "$bridge" history --session-dir "$session" --output "$session/history.json"
+python3 "$bridge" list --root "$project"
 ```
 
-## 安装方式
+首次可加 `--thread-id` 连接已有的桌面聊天。后续复用同一桥接目录，返回的 `chat_url` 可直接打开桌面聊天。`history --after <轮次 ID>` 读取该轮以后的用户消息和 Codex 最终回复。原始 Markdown 文件保存在桥接目录中，可以从桌面消息里的路径打开。
 
-将本仓库克隆到 Antigravity 全局插件目录即可自动加载：
+## 环境
 
-```powershell
-git clone https://github.com/Pluto-42/codex-bridge.git "$env:USERPROFILE\.gemini\config\plugins\codex-bridge"
-```
-
-## 使用方式
-
-### 在 Gemini 对话中调用
-
-- 首轮发送：`用 codex-bridge 把当前问题与 <文件绝对路径> 完整发给 Codex，把回复原样带回`
-- 续接多轮：`用 codex-bridge 续接刚才的 Codex 会话，追问 <新问题>`
-- 写入权限：`用 codex-bridge 以 workspace-write 权限把 <任务> 交给 Codex`（默认 `read-only`）
-
-### 在终端直接调用
-
-```powershell
-# 环境自检
-python "$env:USERPROFILE\.gemini\config\plugins\codex-bridge\skills\codex-bridge\scripts\codex_bridge.py" check
-
-# 发送首轮或续接多轮消息
-python "$env:USERPROFILE\.gemini\config\plugins\codex-bridge\skills\codex-bridge\scripts\codex_bridge.py" send `
-  --cwd "<working-directory>" `
-  --session-dir "<working-directory>\.codex-bridge\topic-1" `
-  --message-file "<working-directory>\.codex-bridge\topic-1\draft-request.md" `
-  --sandbox read-only
-
-# 查看会话状态与列表
-python "$env:USERPROFILE\.gemini\config\plugins\codex-bridge\skills\codex-bridge\scripts\codex_bridge.py" status --session-dir "<working-directory>\.codex-bridge\topic-1"
-python "$env:USERPROFILE\.gemini\config\plugins\codex-bridge\skills\codex-bridge\scripts\codex_bridge.py" list --root "<working-directory>"
-```
-
-## 环境依赖
-
-- Python 3.10+（仅使用标准库，无第三方依赖）
-- 本机已安装并登录 OpenAI Codex CLI / Desktop
+- Python 3.10+，已登录的 ChatGPT/Codex 桌面端及其 Codex CLI。
+- 桌面桥接使用 `agent-desktop`，在 macOS 上需有系统辅助功能权限。保持桌面聊天的模型和权限设置。默认发送只读任务要求。
+- 建议在使用 Git 的本地项目中将 `.codex-bridge/` 加入已有的忽略规则。
