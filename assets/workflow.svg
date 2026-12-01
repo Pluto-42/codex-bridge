@@ -1,0 +1,94 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 340" width="1120" height="340" role="img" aria-label="Codex Bridge 4-Step Usage Workflow">
+  <defs>
+    <linearGradient id="wfBg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#F8FAFC"/>
+    </linearGradient>
+    <filter id="wfShadow" x="-4%" y="-6%" width="108%" height="118%">
+      <feDropShadow dx="0" dy="3" stdDeviation="5" flood-color="#0F172A" flood-opacity="0.06"/>
+    </filter>
+    <marker id="wfArrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#6366F1"/>
+    </marker>
+    <marker id="wfLoop" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#059669"/>
+    </marker>
+  </defs>
+
+  <style>
+    .t { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif; font-weight: 700; }
+    .s { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif; font-weight: 500; }
+    .b { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif; font-weight: 400; }
+    .m { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-weight: 500; }
+  </style>
+
+  <rect x="1" y="1" width="1118" height="338" rx="16" fill="url(#wfBg)" stroke="#E2E8F0" stroke-width="2"/>
+  <text x="36" y="42" font-size="18" class="t" fill="#0F172A">How It Works · 4-Step Multi-Turn Collaboration Loop</text>
+  <text x="36" y="64" font-size="12.5" class="s" fill="#475569">Invoke /codex-bridge in Antigravity — keep full context, watch Codex live in Desktop, and interleave your own messages</text>
+
+  <!-- Step 1 -->
+  <g filter="url(#wfShadow)">
+    <rect x="32" y="88" width="236" height="176" rx="14" fill="#FFFFFF" stroke="#C7D2FE" stroke-width="1.5"/>
+    <circle cx="62" cy="118" r="14" fill="#4F46E5"/>
+    <text x="62" y="123" text-anchor="middle" font-size="13" class="t" fill="#FFFFFF">1</text>
+    <text x="86" y="123" font-size="14" class="t" fill="#0F172A">Trigger Skill</text>
+    <text x="48" y="152" font-size="12" class="b" fill="#475569">Open the same local project</text>
+    <text x="48" y="170" font-size="12" class="b" fill="#475569">in Antigravity &amp; Codex Desktop.</text>
+    <rect x="46" y="186" width="208" height="28" rx="6" fill="#EEF2FF"/>
+    <text x="56" y="204" font-size="11.5" class="m" fill="#3730A3">/codex-bridge &lt;your task&gt;</text>
+    <text x="48" y="236" font-size="11.5" class="b" fill="#475569">Skill checks MCP / OS channel</text>
+    <text x="48" y="252" font-size="11.5" class="b" fill="#475569">&amp; locates exact project chat.</text>
+  </g>
+
+  <!-- Step 2 -->
+  <g filter="url(#wfShadow)">
+    <rect x="304" y="88" width="236" height="176" rx="14" fill="#FFFFFF" stroke="#BAE6FD" stroke-width="1.5"/>
+    <circle cx="334" cy="118" r="14" fill="#0284C7"/>
+    <text x="334" y="123" text-anchor="middle" font-size="13" class="t" fill="#FFFFFF">2</text>
+    <text x="358" y="123" font-size="14" class="t" fill="#0F172A">Lossless Handoff</text>
+    <text x="320" y="152" font-size="12" class="b" fill="#475569">Writes full UTF-8 brief with</text>
+    <text x="320" y="170" font-size="12" class="b" fill="#475569">constraints &amp; exact file lines.</text>
+    <rect x="318" y="186" width="208" height="28" rx="6" fill="#F0F9FF"/>
+    <text x="328" y="204" font-size="10.5" class="m" fill="#0369A1">.codex-bridge/&lt;topic&gt;/turn-001.md</text>
+    <text x="320" y="236" font-size="11.5" class="b" fill="#475569">Sends via send_to_agent_task</text>
+    <text x="320" y="252" font-size="11.5" class="b" fill="#475569">(fresh UUID requestId, no dupes).</text>
+  </g>
+
+  <!-- Step 3 -->
+  <g filter="url(#wfShadow)">
+    <rect x="576" y="88" width="236" height="176" rx="14" fill="#FFFFFF" stroke="#A7F3D0" stroke-width="1.5"/>
+    <circle cx="606" cy="118" r="14" fill="#059669"/>
+    <text x="606" y="123" text-anchor="middle" font-size="13" class="t" fill="#FFFFFF">3</text>
+    <text x="630" y="123" font-size="14" class="t" fill="#0F172A">Live in Codex UI</text>
+    <text x="592" y="152" font-size="12" class="b" fill="#475569">Message lands directly inside</text>
+    <text x="592" y="170" font-size="12" class="b" fill="#475569">your visible Codex Desktop chat.</text>
+    <rect x="590" y="186" width="208" height="28" rx="6" fill="#ECFDF5"/>
+    <text x="600" y="204" font-size="11" class="m" fill="#065F46">codex://threads/&lt;UUID&gt;</text>
+    <text x="592" y="236" font-size="11.5" class="b" fill="#475569">Watch diffs &amp; tool runs live;</text>
+    <text x="592" y="252" font-size="11.5" class="b" fill="#475569">you can chime in anytime!</text>
+  </g>
+
+  <!-- Step 4 -->
+  <g filter="url(#wfShadow)">
+    <rect x="848" y="88" width="240" height="176" rx="14" fill="#FFFFFF" stroke="#DDD6FE" stroke-width="1.5"/>
+    <circle cx="878" cy="118" r="14" fill="#7C3AED"/>
+    <text x="878" y="123" text-anchor="middle" font-size="13" class="t" fill="#FFFFFF">4</text>
+    <text x="902" y="123" font-size="14" class="t" fill="#0F172A">Verbatim Sync Back</text>
+    <text x="864" y="152" font-size="12" class="b" fill="#475569">Gemini reads the full response</text>
+    <text x="864" y="170" font-size="12" class="b" fill="#475569">&amp; any follow-up you typed.</text>
+    <rect x="862" y="186" width="212" height="28" rx="6" fill="#F5F3FF"/>
+    <text x="872" y="204" font-size="10.5" class="m" fill="#5B21B6">read_agent_task / history --after</text>
+    <text x="864" y="236" font-size="11.5" class="b" fill="#475569">Audits changes, runs checks,</text>
+    <text x="864" y="252" font-size="11.5" class="b" fill="#475569">or sends Turn N+1 cleanly.</text>
+  </g>
+
+  <!-- Step Connectors -->
+  <line x1="270" y1="176" x2="300" y2="176" stroke="#6366F1" stroke-width="2.4" marker-end="url(#wfArrow)"/>
+  <line x1="542" y1="176" x2="572" y2="176" stroke="#6366F1" stroke-width="2.4" marker-end="url(#wfArrow)"/>
+  <line x1="814" y1="176" x2="844" y2="176" stroke="#6366F1" stroke-width="2.4" marker-end="url(#wfArrow)"/>
+
+  <!-- Multi-turn Return Loop -->
+  <path d="M 968 266 L 968 298 Q 968 312 954 312 L 436 312 Q 422 312 422 298 L 422 268" fill="none" stroke="#059669" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#wfLoop)"/>
+  <rect x="574" y="299" width="244" height="24" rx="12" fill="#ECFDF5" stroke="#6EE7B7"/>
+  <text x="696" y="315" text-anchor="middle" font-size="11.5" class="s" fill="#065F46">Next turn reuses same thread &amp; history</text>
+</svg>

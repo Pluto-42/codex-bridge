@@ -1,0 +1,175 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 620" width="1120" height="620" role="img" aria-label="Codex Bridge Cross-Platform Architecture">
+  <defs>
+    <linearGradient id="bgGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#F8FAFC"/>
+      <stop offset="100%" stop-color="#F1F5F9"/>
+    </linearGradient>
+    <linearGradient id="geminiGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#4F46E5"/>
+      <stop offset="100%" stop-color="#0284C7"/>
+    </linearGradient>
+    <linearGradient id="codexGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#059669"/>
+      <stop offset="100%" stop-color="#0D9488"/>
+    </linearGradient>
+    <linearGradient id="mcpGrad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#EEF2FF"/>
+      <stop offset="100%" stop-color="#ECFDF5"/>
+    </linearGradient>
+    <filter id="cardShadow" x="-4%" y="-4%" width="108%" height="112%">
+      <feDropShadow dx="0" dy="4" stdDeviation="6" flood-color="#0F172A" flood-opacity="0.06"/>
+    </filter>
+    <marker id="arrowIndigo" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#4F46E5"/>
+    </marker>
+    <marker id="arrowEmerald" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#059669"/>
+    </marker>
+    <marker id="arrowAmber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#D97706"/>
+    </marker>
+    <pattern id="dotGrid" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1" fill="#CBD5E1" opacity="0.55"/>
+    </pattern>
+  </defs>
+
+  <style>
+    .title { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif; font-weight: 700; }
+    .subtitle { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif; font-weight: 500; }
+    .label { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif; font-weight: 600; }
+    .body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif; font-weight: 400; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-weight: 500; }
+    .badge { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif; font-weight: 700; }
+  </style>
+
+  <!-- Canvas -->
+  <rect x="1" y="1" width="1118" height="618" rx="18" fill="url(#bgGrad)" stroke="#E2E8F0" stroke-width="2"/>
+  <rect x="2" y="2" width="1116" height="616" rx="17" fill="url(#dotGrid)"/>
+
+  <!-- Header -->
+  <text x="40" y="46" font-size="22" class="title" fill="#0F172A">Codex Bridge · Cross-Platform Architecture</text>
+  <text x="40" y="70" font-size="13.5" class="subtitle" fill="#475569">Google Antigravity (Gemini) ↔ Local OpenAI Codex Desktop &amp; CLI · Lossless UTF-8 Handoff</text>
+
+  <!-- User Collaboration Pill (Top Right) -->
+  <g filter="url(#cardShadow)">
+    <rect x="744" y="22" width="336" height="54" rx="12" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.2"/>
+    <circle cx="774" cy="49" r="15" fill="#EFF6FF" stroke="#3B82F6" stroke-width="1.5"/>
+    <text x="774" y="54" text-anchor="middle" font-size="12" class="badge" fill="#1D4ED8">YOU</text>
+    <text x="800" y="44" font-size="13" class="label" fill="#1E293B">Shared Human-in-the-Loop Chat</text>
+    <text x="800" y="62" font-size="11.5" class="body" fill="#475569">You &amp; Gemini talk in the same Codex thread</text>
+  </g>
+
+  <!-- LEFT COLUMN: Antigravity (Gemini) -->
+  <g filter="url(#cardShadow)">
+    <rect x="36" y="106" width="276" height="476" rx="16" fill="#FFFFFF" stroke="#C7D2FE" stroke-width="1.5"/>
+    <rect x="36" y="106" width="276" height="68" rx="16" fill="url(#geminiGrad)"/>
+    <rect x="36" y="150" width="276" height="24" fill="url(#geminiGrad)"/>
+    <text x="58" y="138" font-size="17" class="title" fill="#FFFFFF">Google Antigravity</text>
+    <text x="58" y="159" font-size="12.5" class="subtitle" fill="#E0E7FF">Gemini Orchestrator · /codex-bridge</text>
+  </g>
+
+  <!-- Left Subcard 1: Skill Workflow -->
+  <rect x="54" y="194" width="240" height="162" rx="12" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="1.2"/>
+  <text x="70" y="218" font-size="13" class="label" fill="#1E293B">1. /codex-bridge Skill</text>
+  <text x="70" y="240" font-size="12" class="body" fill="#475569">• Detects OS &amp; active MCP tools</text>
+  <text x="70" y="261" font-size="12" class="body" fill="#475569">• Preserves literal user intent</text>
+  <text x="70" y="282" font-size="12" class="body" fill="#475569">• Passes exact file paths &amp; lines</text>
+  <text x="70" y="303" font-size="12" class="body" fill="#475569">• Reads full reply &amp; verifies ID</text>
+  <text x="70" y="324" font-size="12" class="body" fill="#475569">• Never silently drops to headless</text>
+  <text x="70" y="344" font-size="11" class="mono" fill="#4F46E5">skills/codex-bridge/SKILL.md</text>
+
+  <!-- Left Subcard 2: Lossless Handoff Storage -->
+  <rect x="54" y="374" width="240" height="188" rx="12" fill="#EEF2FF" stroke="#C7D2FE" stroke-width="1.2"/>
+  <text x="70" y="398" font-size="13" class="label" fill="#312E81">2. Lossless UTF-8 Envelope</text>
+  <text x="70" y="420" font-size="11.5" class="mono" fill="#3730A3">&lt;project&gt;/.codex-bridge/&lt;topic&gt;/</text>
+  <rect x="68" y="432" width="212" height="28" rx="6" fill="#FFFFFF" stroke="#C7D2FE"/>
+  <text x="78" y="450" font-size="11.5" class="mono" fill="#334155">turn-001-request.md</text>
+  <rect x="68" y="468" width="212" height="28" rx="6" fill="#FFFFFF" stroke="#C7D2FE"/>
+  <text x="78" y="486" font-size="11.5" class="mono" fill="#334155">turn-001-response.md</text>
+  <rect x="68" y="504" width="212" height="28" rx="6" fill="#FFFFFF" stroke="#C7D2FE"/>
+  <text x="78" y="522" font-size="11.5" class="mono" fill="#334155">session.json (UUID + SHA-256)</text>
+  <text x="70" y="550" font-size="11" class="body" fill="#4338CA">Zero shell-escaping or truncation drift</text>
+
+  <!-- CENTER COLUMN: Cross-Platform Channel Router -->
+  <g filter="url(#cardShadow)">
+    <rect x="372" y="106" width="388" height="476" rx="16" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.5"/>
+    <text x="394" y="138" font-size="16" class="title" fill="#0F172A">Cross-Platform Channel Router</text>
+    <text x="394" y="158" font-size="12" class="subtitle" fill="#475569">Automatic priority selection across Windows &amp; macOS</text>
+  </g>
+
+  <!-- Route 1: agent-bridge MCP -->
+  <rect x="392" y="178" width="348" height="128" rx="12" fill="url(#mcpGrad)" stroke="#6366F1" stroke-width="1.6"/>
+  <rect x="406" y="191" width="128" height="22" rx="11" fill="#4F46E5"/>
+  <text x="470" y="206" text-anchor="middle" font-size="10.5" class="badge" fill="#FFFFFF">PRIORITY 1 · DEFAULT</text>
+  <rect x="542" y="191" width="124" height="22" rx="11" fill="#DCFCE7" stroke="#86EFAC"/>
+  <text x="604" y="206" text-anchor="middle" font-size="10.5" class="badge" fill="#166534">Windows &amp; macOS</text>
+  <text x="408" y="236" font-size="14.5" class="title" fill="#0F172A">agent-bridge MCP</text>
+  <text x="408" y="255" font-size="11.5" class="body" fill="#475569">Powered by @minhspark/codex-mcp-bridge + native relay</text>
+  <text x="408" y="275" font-size="11" class="mono" fill="#312E81">list_agent_tasks → send_to_agent_task</text>
+  <text x="408" y="292" font-size="11" class="mono" fill="#065F46">→ read_agent_task / read_agent_delivery</text>
+
+  <!-- Route 2: macOS agent-desktop -->
+  <rect x="392" y="322" width="348" height="114" rx="12" fill="#F0FDF4" stroke="#34D399" stroke-width="1.4"/>
+  <rect x="406" y="335" width="142" height="22" rx="11" fill="#059669"/>
+  <text x="477" y="350" text-anchor="middle" font-size="10.5" class="badge" fill="#FFFFFF">PRIORITY 2 · FALLBACK</text>
+  <rect x="556" y="335" width="88" height="22" rx="11" fill="#E0F2FE" stroke="#7DD3FC"/>
+  <text x="600" y="350" text-anchor="middle" font-size="10.5" class="badge" fill="#0369A1">macOS Only</text>
+  <text x="408" y="380" font-size="14" class="title" fill="#0F172A">codex_bridge.py + agent-desktop</text>
+  <text x="408" y="399" font-size="11.5" class="body" fill="#475569">Direct Accessibility UI automation + codex app-server</text>
+  <text x="408" y="419" font-size="11" class="mono" fill="#065F46">send / history --after / status / list</text>
+
+  <!-- Route 3: Headless CLI -->
+  <rect x="392" y="452" width="348" height="110" rx="12" fill="#FFFBEB" stroke="#F59E0B" stroke-width="1.4"/>
+  <rect x="406" y="465" width="136" height="22" rx="11" fill="#D97706"/>
+  <text x="474" y="480" text-anchor="middle" font-size="10.5" class="badge" fill="#FFFFFF">PRIORITY 3 · EXPLICIT</text>
+  <rect x="550" y="465" width="124" height="22" rx="11" fill="#FEF3C7" stroke="#FCD34D"/>
+  <text x="612" y="480" text-anchor="middle" font-size="10.5" class="badge" fill="#92400E">Windows &amp; macOS</text>
+  <text x="408" y="510" font-size="14" class="title" fill="#0F172A">Headless CLI (--exec / worker-relay)</text>
+  <text x="408" y="529" font-size="11.5" class="body" fill="#475569">Non-interactive background runs with model/sandbox flags</text>
+  <text x="408" y="548" font-size="11" class="mono" fill="#92400E">--exec --model ... --reasoning-effort high</text>
+
+  <!-- RIGHT COLUMN: Local Codex Runtime -->
+  <!-- Right Card 1: Codex Desktop (Visible) -->
+  <g filter="url(#cardShadow)">
+    <rect x="820" y="106" width="264" height="316" rx="16" fill="#FFFFFF" stroke="#6EE7B7" stroke-width="1.6"/>
+    <rect x="820" y="106" width="264" height="68" rx="16" fill="url(#codexGrad)"/>
+    <rect x="820" y="150" width="264" height="24" fill="url(#codexGrad)"/>
+    <text x="842" y="138" font-size="17" class="title" fill="#FFFFFF">Codex Desktop App</text>
+    <text x="842" y="159" font-size="12.5" class="subtitle" fill="#D1FAE5">Visible Shared Conversation</text>
+  </g>
+
+  <rect x="838" y="192" width="228" height="96" rx="10" fill="#F0FDF4" stroke="#A7F3D0"/>
+  <text x="852" y="214" font-size="12.5" class="label" fill="#065F46">Live Project Thread</text>
+  <text x="852" y="234" font-size="11.5" class="body" fill="#334155">• Gemini handoffs appear inline</text>
+  <text x="852" y="253" font-size="11.5" class="body" fill="#334155">• You reply in the exact same chat</text>
+  <text x="852" y="272" font-size="11.5" class="body" fill="#334155">• Keeps your Desktop model/perms</text>
+
+  <rect x="838" y="302" width="228" height="102" rx="10" fill="#F8FAFC" stroke="#E2E8F0"/>
+  <text x="852" y="324" font-size="12.5" class="label" fill="#1E293B">Shared Context &amp; Links</text>
+  <text x="852" y="346" font-size="11" class="mono" fill="#0F766E">codex://threads/&lt;UUID&gt;</text>
+  <text x="852" y="368" font-size="11.5" class="body" fill="#475569">Reads full history via app-server</text>
+  <text x="852" y="388" font-size="11.5" class="body" fill="#475569">Supports Fork chat from CLI</text>
+
+  <!-- Right Card 2: Codex CLI Headless -->
+  <g filter="url(#cardShadow)">
+    <rect x="820" y="444" width="264" height="138" rx="16" fill="#FFFFFF" stroke="#FCD34D" stroke-width="1.5"/>
+    <text x="842" y="474" font-size="15.5" class="title" fill="#0F172A">Codex CLI (Headless)</text>
+    <text x="842" y="494" font-size="12" class="subtitle" fill="#475569">Isolated Background Session</text>
+    <rect x="838" y="508" width="228" height="58" rx="9" fill="#FFFBEB" stroke="#FDE68A"/>
+    <text x="852" y="528" font-size="11.5" class="body" fill="#78350F">• codex exec / exec resume</text>
+    <text x="852" y="547" font-size="11.5" class="body" fill="#78350F">• JSONL events + verbatim -o file</text>
+  </g>
+
+  <!-- Connecting Arrows: Left -> Center -->
+  <path d="M 312 242 C 342 242, 342 242, 390 242" fill="none" stroke="#4F46E5" stroke-width="2.4" marker-end="url(#arrowIndigo)" marker-start="url(#arrowIndigo)"/>
+  <path d="M 312 316 C 346 316, 346 378, 390 378" fill="none" stroke="#059669" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#arrowEmerald)"/>
+  <path d="M 312 480 C 348 480, 348 506, 390 506" fill="none" stroke="#D97706" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#arrowAmber)"/>
+
+  <!-- Connecting Arrows: Center -> Right -->
+  <path d="M 740 242 C 780 242, 780 242, 818 242" fill="none" stroke="#4F46E5" stroke-width="2.4" marker-end="url(#arrowIndigo)" marker-start="url(#arrowIndigo)"/>
+  <path d="M 740 378 C 780 378, 780 350, 818 350" fill="none" stroke="#059669" stroke-width="2" marker-end="url(#arrowEmerald)" marker-start="url(#arrowEmerald)"/>
+  <path d="M 740 508 C 780 508, 780 512, 818 512" fill="none" stroke="#D97706" stroke-width="2" marker-end="url(#arrowAmber)" marker-start="url(#arrowAmber)"/>
+
+  <!-- User top connector to Codex Desktop -->
+  <path d="M 952 76 L 952 104" fill="none" stroke="#3B82F6" stroke-width="2" stroke-dasharray="4 3" marker-end="url(#arrowIndigo)"/>
+</svg>
