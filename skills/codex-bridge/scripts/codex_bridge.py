@@ -4,13 +4,27 @@ import hashlib
 import json
 import os
 import pathlib
+import platform
+import re
 import shutil
 import subprocess
 import sys
 import uuid
 
 from desktop_bridge import (
-    DESKTOP_APP, HistoryClient, desktop_command, desktop_lock, read_history, send_desktop, thread_url,
+    DESKTOP_APP,
+    HistoryClient,
+    desktop_command,
+    desktop_lock,
+    find_agent_desktop,
+    is_desktop_app_running,
+    list_desktop_threads,
+    normalize_path,
+    read_history,
+    same_path,
+    send_desktop,
+    supports_queue,
+    thread_url,
 )
 
 
@@ -28,6 +42,47 @@ def configure_utf8_stdio() -> None:
         sys.stdout.reconfigure(encoding="utf-8")
     if hasattr(sys.stderr, "reconfigure"):
         sys.stderr.reconfigure(encoding="utf-8")
+
+
+def _parse_package_version(package_name: str) -> tuple[int, ...]:
+    match = re.search(r"_(\d+(?:\.\d+)+)_", package_name)
+    if not match:
+        return (0,)
+    return tuple(int(part) for part in match.group(1).split("."))
+
+
+def _find_windows_appx_codex() -> list[pathlib.Path]:
+    if os.name != "nt":
+        return []
+    try:
+        import winreg
+    except ImportError:
+        return []
+    key_path = r"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages"
+    matches: list[tuple[tuple[int, ...], pathlib.Path]] = []
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key_path) as root:
+            idx = 0
+            while True:
+                try:
+                    name = winreg.EnumKey(root, idx)
+                    idx += 1
+                except OSError:
+                    break
+                if not name.startswith("OpenAI.Codex_"):
+                    continue
+                try:
+                    with winreg.OpenKey(root, name) as sub:
+                        folder, _ = winreg.QueryValueEx(sub, "PackageRootFolder")
+                except OSError:
+                    continue
+                exe = pathlib.Path(folder) / "app" / "resources" / "codex.exe"
+                if exe.is_file():
+                    matches.append((_parse_package_version(name), exe.resolve()))
+    except OSError:
+        return []
+    matches.sort(key=lambda item: item[0], reverse=True)
+    return [exe for _, exe in matches]
 
 
 def resolve_codex_binary(explicit_path: str | None = None) -> pathlib.Path:
@@ -53,35 +108,43 @@ def resolve_codex_binary(explicit_path: str | None = None) -> pathlib.Path:
         return pathlib.Path(which_path).resolve()
     searched.append("PATH:codex")
 
-    mac_candidates = [
-        pathlib.Path("/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex"),
-        pathlib.Path("/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex"),
-        pathlib.Path.home() / "Applications" / "ChatGPT.app" / "Contents" / "Resources" / "codex-cli" / "bin" / "codex",
-        pathlib.Path("/Applications/Codex.app/Contents/Resources/codex-cli/bin/codex"),
-        pathlib.Path.home() / ".codex" / ".sandbox-bin" / "codex",
-    ]
-    for candidate in mac_candidates:
-        searched.append(str(candidate))
-        if candidate.is_file() and os.access(candidate, os.X_OK):
-            return candidate.resolve()
+    if os.name == "nt":
+        searched.append("HKCU:OpenAI.Codex_*/app/resources/codex.exe")
+        appx_candidates = _find_windows_appx_codex()
+        if appx_candidates:
+            return appx_candidates[0]
 
-    local_app_data = os.environ.get("LOCALAPPDATA")
-    if local_app_data:
-        bin_root = pathlib.Path(local_app_data) / "OpenAI" / "Codex" / "bin"
-        searched.append(str(bin_root / "*" / "codex.exe"))
-        if bin_root.is_dir():
-            candidates = sorted(
-                bin_root.glob("*/codex.exe"),
-                key=lambda item: item.stat().st_mtime,
-                reverse=True,
-            )
-            if candidates:
-                return candidates[0].resolve()
+        local_app_data = os.environ.get("LOCALAPPDATA")
+        if local_app_data:
+            bin_root = pathlib.Path(local_app_data) / "OpenAI" / "Codex" / "bin"
+            searched.append(str(bin_root / "*" / "codex.exe"))
+            if bin_root.is_dir():
+                candidates = sorted(
+                    bin_root.glob("*/codex.exe"),
+                    key=lambda item: item.stat().st_mtime,
+                    reverse=True,
+                )
+                if candidates:
+                    return candidates[0].resolve()
 
-    sandbox_bin = pathlib.Path.home() / ".codex" / ".sandbox-bin" / "codex.exe"
-    searched.append(str(sandbox_bin))
-    if sandbox_bin.is_file():
-        return sandbox_bin.resolve()
+        sandbox_bin = pathlib.Path.home() / ".codex" / ".sandbox-bin" / "codex.exe"
+        searched.append(str(sandbox_bin))
+        if sandbox_bin.is_file():
+            return sandbox_bin.resolve()
+    else:
+        mac_candidates = [
+            pathlib.Path("/Applications/Codex.app/Contents/Resources/codex"),
+            pathlib.Path("/Applications/Codex.app/Contents/Resources/codex-cli/bin/codex"),
+            pathlib.Path.home() / "Applications" / "Codex.app" / "Contents" / "Resources" / "codex",
+            pathlib.Path("/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex"),
+            pathlib.Path("/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex"),
+            pathlib.Path.home() / "Applications" / "ChatGPT.app" / "Contents" / "Resources" / "codex-cli" / "bin" / "codex",
+            pathlib.Path.home() / ".codex" / ".sandbox-bin" / "codex",
+        ]
+        for candidate in mac_candidates:
+            searched.append(str(candidate))
+            if candidate.is_file() and os.access(candidate, os.X_OK):
+                return candidate.resolve()
 
     raise FileNotFoundError(
         "未找到本地 codex 可执行文件，已检查路径: " + ", ".join(searched)
@@ -199,24 +262,88 @@ def cmd_check(args: argparse.Namespace) -> int:
         encoding="utf-8",
         check=True,
     )
+    sys_name = platform.system().lower()
     payload = {
         "status": "ok",
+        "platform": "macos" if sys_name == "darwin" else sys_name,
         "codex_bin": str(codex_bin),
         "version": completed.stdout.strip(),
         "python_version": sys.version.split()[0],
+        "claude_dependency": False,
     }
     if not args.exec:
+        cwd = normalize_path(args.cwd)
+        queue_ok = supports_queue(codex_bin)
+        app_server_ok = False
+        app_server_error = None
+        try:
+            with HistoryClient(codex_bin, cwd):
+                app_server_ok = True
+        except Exception as error:
+            app_server_error = str(error)
+
         payload["desktop"] = DESKTOP_APP
-        payload["desktop_permissions"] = desktop_command("status")["permissions"]
-        if payload["desktop_permissions"]["accessibility"]["state"] != "granted":
-            raise PermissionError("请为运行 Gemini 的宿主应用授予系统辅助功能权限")
+        payload["desktop_app_running"] = is_desktop_app_running()
+        payload["queue_supported"] = queue_ok
+        payload["app_server_ok"] = app_server_ok
+        if app_server_error:
+            payload["app_server_error"] = app_server_error
+
+        requested = args.transport
+        ui_bin = find_agent_desktop()
+        payload["ui_automation_available"] = bool(ui_bin) and os.name != "nt"
+
+        if requested == "ui":
+            payload["desktop_transport"] = "ui"
+            payload["desktop_permissions"] = desktop_command("status")["permissions"]
+            if payload["desktop_permissions"]["accessibility"]["state"] != "granted":
+                raise PermissionError("请为运行 Gemini 的宿主应用授予系统辅助功能权限")
+        elif requested == "queue":
+            if not queue_ok:
+                raise RuntimeError(f"当前 Codex CLI（{codex_bin}）不支持 `codex queue`")
+            if not app_server_ok:
+                raise RuntimeError(f"Codex app-server 握手失败：{app_server_error}")
+            payload["desktop_transport"] = "queue"
+        else:
+            if queue_ok and app_server_ok:
+                payload["desktop_transport"] = "queue"
+            elif os.name != "nt" and ui_bin:
+                payload["desktop_transport"] = "ui"
+                payload["desktop_permissions"] = desktop_command("status")["permissions"]
+                if payload["desktop_permissions"]["accessibility"]["state"] != "granted":
+                    raise PermissionError("请为运行 Gemini 的宿主应用授予系统辅助功能权限")
+            else:
+                raise RuntimeError(
+                    f"原生桌面桥接自检未通过（queue_supported={queue_ok}, app_server_ok={app_server_ok}, "
+                    f"app_server_error={app_server_error}）"
+                )
+
+    print(json.dumps(payload, ensure_ascii=False, indent=2))
+    return 0
+
+
+def cmd_threads(args: argparse.Namespace) -> int:
+    codex_bin = resolve_codex_binary(args.codex_bin)
+    cwd = normalize_path(args.cwd)
+    if not cwd.is_dir():
+        raise NotADirectoryError(f"工作目录不存在: {cwd}")
+    if args.limit <= 0:
+        raise ValueError("--limit 必须大于零")
+    threads = list_desktop_threads(codex_bin, cwd, limit=args.limit, all_projects=args.all)
+    payload = {
+        "status": "ok",
+        "cwd": str(cwd),
+        "all_projects": bool(args.all),
+        "count": len(threads),
+        "threads": threads,
+    }
     print(json.dumps(payload, ensure_ascii=False, indent=2))
     return 0
 
 
 def cmd_send(args: argparse.Namespace) -> int:
     codex_bin = resolve_codex_binary(args.codex_bin)
-    cwd = pathlib.Path(args.cwd).expanduser().resolve()
+    cwd = normalize_path(args.cwd)
     if not cwd.is_dir():
         raise NotADirectoryError(f"工作目录不存在: {cwd}")
 
@@ -247,7 +374,7 @@ def cmd_send(args: argparse.Namespace) -> int:
 def send_locked(args, codex_bin, cwd, message_text, session_dir) -> int:
     session_file = session_dir / "session.json"
     state = load_session_state(session_file)
-    if state.get("cwd") and pathlib.Path(state["cwd"]).resolve() != cwd:
+    if state.get("cwd") and not same_path(state["cwd"], cwd):
         raise ValueError("此桥接目录已绑定其他项目，请使用该项目对应的 --session-dir")
 
     backend = "exec" if args.exec else "desktop"
@@ -268,23 +395,55 @@ def send_locked(args, codex_bin, cwd, message_text, session_dir) -> int:
         raise ValueError("上一条消息仍待核实，请使用原消息文件续接")
     request_file.write_bytes(request_bytes)
 
+    transport = "exec"
+    queue_id = None
+    referenced_only = False
+
     if not args.exec:
         if args.model or args.reasoning_effort or args.image or args.output_schema or args.require_git_repo:
             raise ValueError("桌面模式沿用原聊天设置。请在桌面端选择模型，在交接正文中引用附件与输出要求")
         if state.get("backend") == "desktop" and args.thread_id not in (None, state.get("codex_thread_id")):
             raise ValueError("桥接目录已绑定其他聊天，请为所选聊天创建独立的桥接目录")
-        codex_turn_id = None
-        final_thread_id, codex_turn_id = send_desktop(
+        result = send_desktop(
             args, codex_bin, cwd, session_dir, state, request_file, response_file,
             lambda: save_session_state(session_file, state), DEFAULT_SCRATCH_ROOT / "desktop.lock",
         )
+        final_thread_id = result["thread_id"]
+        codex_turn_id = result["turn_id"]
+        transport = result["transport"]
+        queue_id = result.get("queue_id")
+        referenced_only = bool(result.get("referenced_only", False))
+
+        if result["status"] == "queued":
+            receipt = {
+                "status": "queued",
+                "pending": True,
+                "session_dir": str(session_dir),
+                "session_file": str(session_file),
+                "codex_thread_id": final_thread_id,
+                "chat_url": thread_url(final_thread_id) if final_thread_id else None,
+                "turn": turn_number,
+                "backend": backend,
+                "transport": transport,
+                "queue_id": queue_id,
+                "marker": result.get("marker"),
+                "referenced_only": referenced_only,
+                "request_file": str(request_file),
+                "request_sha256": request_hash,
+                "request_bytes": len(request_bytes),
+                "desktop_app_running": is_desktop_app_running(),
+            }
+            print(json.dumps(receipt, ensure_ascii=False, indent=2))
+            return 0
     else:
+        if args.no_wait:
+            raise ValueError("--no-wait 仅支持桌面队列模式，不支持 --exec")
         if state.get("backend") == "desktop" or state.get("pending"):
             raise ValueError("--exec 仅支持非交互会话，请为其使用独立的桥接目录")
         if effective_thread_id:
             with HistoryClient(codex_bin, cwd) as history:
                 thread = history.thread(effective_thread_id)
-                if thread["source"] != "exec" or pathlib.Path(thread["cwd"]).resolve() != cwd:
+                if thread["source"] != "exec" or not same_path(thread["cwd"], cwd):
                     raise ValueError("--exec 仅支持指定项目中的非交互会话")
         final_thread_id = send_exec(
             args, codex_bin, cwd, effective_thread_id, request_bytes, response_file, events_file, stderr_file,
@@ -300,6 +459,9 @@ def send_locked(args, codex_bin, cwd, message_text, session_dir) -> int:
         "timestamp": datetime.datetime.now().astimezone().isoformat(),
         "mode": "resume" if effective_thread_id else "new",
         "backend": backend,
+        "transport": transport,
+        "queue_id": queue_id,
+        "referenced_only": referenced_only if not args.exec else False,
         "sandbox": args.sandbox if args.exec else None,
         "requested_scope": None if args.exec else args.sandbox,
         "model": args.model,
@@ -395,8 +557,8 @@ def cmd_history(args: argparse.Namespace) -> int:
         if not session_file.is_file():
             raise FileNotFoundError(f"未找到桥接记录：{session_file}")
         state = load_session_state(session_file)
-    cwd = pathlib.Path(args.cwd or state.get("cwd") or os.getcwd()).expanduser().resolve()
-    thread_id = args.thread_id or state.get("codex_thread_id")
+    cwd = normalize_path(args.cwd or state.get("cwd") or os.getcwd())
+    thread_id = args.thread_id or state.get("codex_thread_id") or (state.get("pending") or {}).get("thread_id")
     if not thread_id:
         raise ValueError("未找到已绑定的桌面聊天 ID")
     data = read_history(codex_bin, cwd, thread_id, args.after)
@@ -427,7 +589,7 @@ def cmd_status(args: argparse.Namespace) -> int:
 def cmd_list(args: argparse.Namespace) -> int:
     roots: list[pathlib.Path] = []
     if args.root:
-        root_path = pathlib.Path(args.root).expanduser().resolve()
+        root_path = normalize_path(args.root)
         roots.append(root_path / ".codex-bridge")
         roots.append(root_path)
     roots.append(DEFAULT_SCRATCH_ROOT)
@@ -444,14 +606,16 @@ def cmd_list(args: argparse.Namespace) -> int:
                 continue
             seen.add(resolved)
             state = load_session_state(resolved)
+            chat_id = state.get("codex_thread_id") or (state.get("pending") or {}).get("thread_id")
             sessions.append(
                 {
                     "session_dir": str(resolved.parent),
-                    "codex_thread_id": state.get("codex_thread_id"),
+                    "codex_thread_id": chat_id,
                     "backend": state.get("backend") or "exec",
-                    "chat_url": thread_url(state["codex_thread_id"]) if state.get("backend") == "desktop" else None,
+                    "chat_url": thread_url(chat_id) if state.get("backend") == "desktop" and chat_id else None,
                     "cwd": state.get("cwd"),
                     "turn_count": len(state.get("turns", [])),
+                    "pending": bool(state.get("pending")),
                     "updated_at": state.get("updated_at"),
                 }
             )
@@ -463,21 +627,50 @@ def cmd_list(args: argparse.Namespace) -> int:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="codex_bridge.py",
-        description="Gemini 与本地 OpenAI Codex CLI 之间的无损信息互通桥接工具",
+        description="Gemini 与本地 OpenAI Codex 桌面端 / CLI 之间的无损信息互通桥接工具",
     )
-    parser.add_argument("--codex-bin", help="手动指定 codex.exe 绝对路径")
+    parser.add_argument("--codex-bin", help="手动指定 codex 可执行文件绝对路径")
     subparsers = parser.add_subparsers(dest="command", required=True)
 
-    check_parser = subparsers.add_parser("check", help="检查本地 codex 可执行文件与版本")
+    check_parser = subparsers.add_parser("check", help="检查本地 Codex 原生队列通道、app-server 与版本")
     check_parser.add_argument("--exec", action="store_true", help="只检查非交互 CLI 模式")
+    check_parser.add_argument("--cwd", default=os.getcwd(), help="用于测试 app-server 握手的工作目录")
+    check_parser.add_argument(
+        "--transport",
+        choices=["auto", "queue", "ui"],
+        default="auto",
+        help="桌面检查模式：auto（默认优先官方 codex queue）、queue、ui（仅 macOS agent-desktop）",
+    )
     check_parser.set_defaults(func=cmd_check)
+
+    threads_parser = subparsers.add_parser("threads", help="列出 Codex 桌面端中当前项目的可见聊天与 UUID")
+    threads_parser.add_argument("--cwd", default=os.getcwd(), help="按项目目录筛选桌面聊天")
+    threads_parser.add_argument("--all", action="store_true", help="忽略目录筛选，列出所有项目的近期桌面聊天")
+    threads_parser.add_argument("--limit", type=int, default=20, help="最多返回的聊天数量，默认 20")
+    threads_parser.set_defaults(func=cmd_threads)
 
     send_parser = subparsers.add_parser("send", help="经 UTF-8 文件发送消息并落盘完整回复")
     send_parser.add_argument("--exec", action="store_true", help="明确使用独立的非交互 CLI 会话")
+    send_parser.add_argument(
+        "--transport",
+        choices=["auto", "queue", "ui"],
+        default="auto",
+        help="桌面投递通道：auto（默认优先官方 codex queue）、queue、ui（仅 macOS agent-desktop）",
+    )
+    send_parser.add_argument(
+        "--no-wait",
+        action="store_true",
+        help="桌面队列模式投递后立即返回 queued 回执，不阻塞等待本轮完成（适合长实验任务）",
+    )
+    send_parser.add_argument(
+        "--open",
+        action="store_true",
+        help="投递后尝试通过 codex://threads/<id> 唤起对应桌面聊天窗口",
+    )
     send_parser.add_argument("--cwd", default=os.getcwd(), help="Codex 运行工作目录")
     send_parser.add_argument("--project-name", help="新建聊天时用于核对的桌面项目名称，默认使用目录名称")
     send_parser.add_argument("--session-dir", help="会话目录，复用同一目录即可自动续接线程")
-    send_parser.add_argument("--thread-id", help="手动指定需要续接的 Codex 线程 UUID")
+    send_parser.add_argument("--thread-id", help="指定需要续接的 Codex 桌面聊天 UUID")
     send_parser.add_argument(
         "--message-file",
         required=True,
@@ -489,18 +682,18 @@ def build_parser() -> argparse.ArgumentParser:
         default="read-only",
         help="桌面模式的请求范围，实际权限由目标聊天管理；--exec 下为沙箱权限",
     )
-    send_parser.add_argument("--model", help="可选模型名称覆盖")
-    send_parser.add_argument("--reasoning-effort", help="可选推理强度覆盖")
+    send_parser.add_argument("--model", help="可选模型名称覆盖（仅 --exec）")
+    send_parser.add_argument("--reasoning-effort", help="可选推理强度覆盖（仅 --exec）")
     send_parser.add_argument(
         "--image",
         action="append",
-        help="附加本地图片路径，可重复指定",
+        help="附加本地图片路径，可重复指定（仅 --exec）",
     )
-    send_parser.add_argument("--output-schema", help="可选 JSON Schema 文件路径")
+    send_parser.add_argument("--output-schema", help="可选 JSON Schema 文件路径（仅 --exec）")
     send_parser.add_argument(
         "--require-git-repo",
         action="store_true",
-        help="要求目标工作目录必须是 Git 仓库",
+        help="要求目标工作目录必须是 Git 仓库（仅 --exec）",
     )
     send_parser.add_argument(
         "--timeout",

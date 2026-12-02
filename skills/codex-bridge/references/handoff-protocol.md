@@ -29,7 +29,11 @@
 
 ## 续接轮次补充规则
 
-- **MCP 桌面通道（`agent-bridge`）**：长交接内容先落盘到 `<workspace>/.codex-bridge/<topic>/turn-NNN-request.md`，发送时使用 `send_to_agent_task` 引用该文件，并通过 `read_agent_task` 读取用户在 Codex 桌面端的新增补充和 Codex 的最终回复；发送结果不明确时保留同一个 `requestId` 调用 `read_agent_delivery` 核实，切勿重复发送。
-- **macOS 本地脚本通道 / `--exec` 通道（`codex_bridge.py`）**：复用同一个 `--session-dir`。每次准备后续消息前用 `history --after <上一轮 ID>` 读取用户在桌面端发送的消息和 Codex 的回复。后续交接只需写明新增事实、变更后的文件位置和新的具体问题。
+- **原生桌面队列通道 & `--exec` 通道（`codex_bridge.py`，Windows & macOS 默认首选）**：
+  - 复用同一个 `--session-dir`，首次通过 `threads --cwd <project>` 选定目标聊天的 `--thread-id`。
+  - 每次准备后续消息前，先用 `history --session-dir <session> --after <上一轮 codex_turn_id>` 读取用户在桌面端的新增补充和 Codex 的最新回复。
+  - 若正文超过命令行安全长度，脚本仍会将完整原文落盘为 `turn-NNN-request.md` 并在队列消息中附带绝对路径与 SHA-256，要求 Codex 先完整读取原文文件，确保零信息丢失。
+  - 若发送超时或使用了 `--no-wait`，请保留**同一个原消息文件**再次运行 `send` 查询并收口回复，切勿修改原文重发造成重复投递。
+- **可选 MCP 桌面通道（`agent-bridge`）**：长交接内容先落盘到 `<workspace>/.codex-bridge/<topic>/turn-NNN-request.md`，发送时引用该文件，超时或状态不明时保留同一个 `requestId` 调用 `read_agent_delivery` 核实，切勿重复发送。
 - 若上一轮对方提出了待确认项，本轮开头先逐条给出明确答复，再提出新请求。
 - 若需要核对信息完整性，双方均可通过同目录下的 `turn-NNN-request.md`、`turn-NNN-response.md` 及 `session.json` 中的 SHA-256 校验值溯源原始文本。
