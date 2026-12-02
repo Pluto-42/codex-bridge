@@ -11,6 +11,7 @@ import {
   PLATFORM_LABEL,
   bootstrapRelayThread,
   codexHome,
+  isWindowsPipePresent,
   readRelayConfig,
   relayConfigPath,
   relaySocketPath,
@@ -97,7 +98,7 @@ async function main() {
       relayConfigPath: relayConfigPath(),
       relayThreadId: relayConfig?.relayThreadId ?? null,
       socketPath: socket,
-      socketExists: fs.existsSync(socket),
+      socketExists: IS_WINDOWS ? isWindowsPipePresent(socket) : fs.existsSync(socket),
     }, null, 2));
     return;
   }
