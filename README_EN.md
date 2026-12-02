@@ -13,7 +13,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-1.3.0-4F46E5?style=flat-square" alt="Version 1.3.0" />
+  <img src="https://img.shields.io/badge/version-1.4.0-4F46E5?style=flat-square" alt="Version 1.4.0" />
   <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS-0EA5E9?style=flat-square" alt="Windows | macOS" />
   <img src="https://img.shields.io/badge/host-Google%20Antigravity-6366F1?style=flat-square" alt="Google Antigravity" />
   <img src="https://img.shields.io/badge/target-OpenAI%20Codex-10B981?style=flat-square" alt="OpenAI Codex" />
@@ -24,31 +24,34 @@
 
 ## What Is Codex Bridge?
 
-**Codex Bridge** is an open-source **Google Antigravity** plugin and skill (`/codex-bridge`) with a **bundled MCP server and Codex Desktop native relay**. It lets **Gemini (in Antigravity)** create, continue, and read **visible Codex Desktop chats** in your local project without moving the mouse or stealing window focus.
+**Codex Bridge** is an open-source **Google Antigravity** plugin and skill (`/codex-bridge`) combining two zero-focus-stealing native transports so **Gemini (in Antigravity)** and your locally authenticated **OpenAI Codex Desktop app / CLI** collaborate inside the exact same visible chat thread.
 
-### Key Highlights
-- **Zero Mouse or Focus Stealing**: Communicates directly with Codex Desktop's native tools pipe (`CODEX_APP_TOOLS_PIPE_PATH`) through a local companion relay. Messages appear live in Codex Desktop while you keep working uninterrupted.
-- **Self-Contained Plugin**: Ships its own `mcp_config.json`, Antigravity MCP server (`mcp/codex-desktop-mcp.mjs`), and Codex companion relay (`mcp/native-relay-companion.mjs`)—no external global MCP package, no Claude Desktop account requirement, and no manual edits to Antigravity's `config.json`.
-- **Full Desktop Chat Control**: Supports `codex_bridge_status`, `list_codex_projects`, `list_codex_threads`, `create_codex_thread`, `send_to_codex_thread`, `read_codex_thread`, and `read_codex_delivery`.
-- **Lossless UTF-8 Handoffs & Idempotency**: Persists delivery receipts by UUID `requestId` to prevent duplicate sends after timeouts.
-- **Upstream Protocol Tracking**: Includes `mcp/upstream-manifest.json` and `mcp/sync-upstream.mjs` to track protocol updates from `buidangminh23/codex-mcp-bridge`.
+### Key Highlights (v1.4.0)
+
+- **Dual Native Zero-Interference Engines (No Mouse or Focus Stealing)**:
+  - **Bundled MCP Server (`codex-bridge_codex-desktop` + `codex-bridge-relay`)**: Talks directly to Codex Desktop's native tools pipe (`CODEX_APP_TOOLS_PIPE_PATH`). Supports **creating new visible desktop chats in the background** (`create_codex_thread`), continuing existing chats, optional `model`/`thinking` overrides, and persistent `requestId` deduplication—fully self-contained inside the plugin with zero Claude Desktop requirement.
+  - **Zero-Config Official Queue Transport (`codex_bridge.py` + `codex queue` + `codex app-server`)**: Works out of the box on Windows and macOS with **Python 3.10+ only**—no Node.js, no MCP setup, no Claude Desktop, and no OS Accessibility permissions.
+- **Human-in-the-Loop Shared Chat**: Watch Codex edit files and run commands live in Codex Desktop, interleave your own messages directly in the UI, and let Gemini read both your follow-ups and Codex's verbatim replies.
+- **Thread Discovery & Async Dispatch**: Run `codex_bridge.py threads --cwd` to list visible desktop chats with UUIDs, `chat_url`, active model, and reasoning effort; pass `--no-wait` for long-running jobs so Codex executes asynchronously while Gemini tracks progress.
+- **Lossless UTF-8 Handoffs & Oversized Prompt Safety**: Requests are persisted verbatim to `<project>/.codex-bridge/<topic>/turn-NNN-request.md` with SHA-256 verification. Prompts beyond the safe CLI threshold (~6,000 chars) automatically switch to a compact file-path reference so Windows command-line limits never truncate a handoff.
+- **Upstream Protocol Tracking**: Includes `mcp/upstream-manifest.json` and `mcp/sync-upstream.mjs` to track native pipe updates from `buidangminh23/codex-mcp-bridge`.
 
 ---
 
 ## Cross-Platform Channel Matrix
 
-| Priority | Platform | Transport | Visible in Desktop UI | Steals Mouse / Focus |
-| :---: | --- | --- | :---: | :---: |
-| **1 (Default)** | **Windows & macOS** | Bundled `codex-desktop` MCP + `codex-bridge-relay` | **Yes** | **No** |
-| **2 (Compat)** | **Windows & macOS** | External `agent-bridge` MCP | **Yes** | **No** |
-| **3 (Fallback)** | **macOS Only** | `codex_bridge.py` + `agent-desktop` | **Yes** | Activates window |
-| **4 (Explicit)** | **Windows & macOS** | `codex_bridge.py send --exec` | No (Headless) | **No** |
+| Priority | Platform | Transport | Visible in Desktop UI | Zero Mouse / Focus Stealing | Background Chat Creation | Extra Dependencies |
+| :---: | --- | --- | :---: | :---: | :---: | --- |
+| **1A (Full MCP)** | **Windows & macOS** | Bundled `codex-desktop` MCP + `codex-bridge-relay` | **Yes** | **Yes** | **Yes** | Node.js 22.13+ (one-time setup) |
+| **1B (Zero-Config)** | **Windows & macOS** | `codex_bridge.py` (official `codex queue` + `app-server`) | **Yes** | **Yes** | Uses existing chat | **None (Python 3.10+ only)** |
+| **2 (Optional)** | **macOS Only** | `codex_bridge.py --transport ui` | **Yes** | No (activates window) | Yes | `agent-desktop` + Accessibility |
+| **3 (Explicit)** | **Windows & macOS** | `codex_bridge.py send --exec` | No (Headless) | **Yes** | Separate CLI thread | None |
 
 ---
 
 ## Quick Start
 
-### Step 1: Clone the Plugin
+### Step 1: Clone the Plugin into Antigravity
 
 ```bash
 # macOS
@@ -60,9 +63,22 @@ git clone https://github.com/Pluto-42/codex-bridge.git "$HOME/.gemini/config/plu
 git clone https://github.com/Pluto-42/codex-bridge.git "$env:USERPROFILE\.gemini\config\plugins\codex-bridge"
 ```
 
-> Prerequisites: **Node.js 22.13+**, **Python 3.10+**, and a signed-in local **OpenAI Codex Desktop app**.
+> Prerequisites: **Python 3.10+** and a signed-in local **OpenAI Codex Desktop app** (bundled `codex` binaries inside Windows MSIX / `LOCALAPPDATA` and macOS `.app` are auto-discovered).
 
-### Step 2: Install Bundled MCP Dependencies and Register the Codex Relay
+### Step 2: Choose Your Transport
+
+#### Option A: Zero-Config Official Queue (Works Immediately on Windows & macOS)
+
+```bash
+# macOS / Linux (Windows PowerShell: python with $env:PYTHONUTF8 = "1")
+bridge="$HOME/.gemini/config/plugins/codex-bridge/skills/codex-bridge/scripts/codex_bridge.py"
+python3 "$bridge" check --cwd "/path/to/your-project"
+python3 "$bridge" threads --cwd "/path/to/your-project"
+```
+
+#### Option B: Enable Bundled MCP Server (Adds Background Chat Creation & Native MCP Tools)
+
+Requires **Node.js 22.13+**:
 
 ```bash
 # macOS
@@ -76,20 +92,13 @@ npm --prefix "$env:USERPROFILE\.gemini\config\plugins\codex-bridge\mcp" install
 node "$env:USERPROFILE\.gemini\config\plugins\codex-bridge\mcp\setup-relay.mjs"
 ```
 
-`setup-relay.mjs` registers `codex-bridge-relay` in `~/.codex/config.toml` (using Codex Desktop's OpenAI-signed `cua_node` on macOS with `CODEX_APP_TOOLS_PIPE_PATH` in `env_vars`) and bootstraps a dedicated executor thread ID in `~/.codex/codex-bridge-relay.json`.
+**Restart Codex Desktop once** so it launches `codex-bridge-relay`. Antigravity automatically discovers `mcp_config.json` from the plugin root.
 
-**Restart Codex Desktop once** so it starts `codex-bridge-relay`. Antigravity automatically discovers `mcp_config.json` from the plugin root.
-
-### Step 3: Verify and Test
+### Step 3: Verify & Sync Upstream
 
 ```bash
-node "$HOME/.gemini/config/plugins/codex-bridge/mcp/setup-relay.mjs" --status
 npm --prefix "$HOME/.gemini/config/plugins/codex-bridge/mcp" test
-```
-
-### Syncing Upstream Protocol Changes
-
-```bash
+node "$HOME/.gemini/config/plugins/codex-bridge/mcp/setup-relay.mjs" --status
 node "$HOME/.gemini/config/plugins/codex-bridge/mcp/sync-upstream.mjs" --fetch
 ```
 
@@ -97,6 +106,7 @@ node "$HOME/.gemini/config/plugins/codex-bridge/mcp/sync-upstream.mjs" --fetch
 
 ## Acknowledgements & License
 
-- Codex Desktop native relay protocol adapted from [`buidangminh23/codex-mcp-bridge`](https://github.com/buidangminh23/codex-mcp-bridge) (MIT License).
-- macOS accessibility fallback powered by [`vercel-labs/agent-desktop`](https://github.com/vercel-labs/agent-desktop).
+- Zero-dependency desktop queueing and transcript reading powered by official OpenAI Codex CLI (`codex queue`, `codex app-server`, `codex exec`).
+- Bundled native-relay protocol adapted from [`buidangminh23/codex-mcp-bridge`](https://github.com/buidangminh23/codex-mcp-bridge) (MIT License).
+- Optional macOS accessibility fallback powered by [`vercel-labs/agent-desktop`](https://github.com/vercel-labs/agent-desktop).
 - Released under the [MIT License](./LICENSE).

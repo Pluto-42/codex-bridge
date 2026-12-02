@@ -13,7 +13,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-1.3.0-4F46E5?style=flat-square" alt="Version 1.3.0" />
+  <img src="https://img.shields.io/badge/version-1.4.0-4F46E5?style=flat-square" alt="Version 1.4.0" />
   <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS-0EA5E9?style=flat-square" alt="Windows | macOS" />
   <img src="https://img.shields.io/badge/host-Google%20Antigravity-6366F1?style=flat-square" alt="Google Antigravity" />
   <img src="https://img.shields.io/badge/target-OpenAI%20Codex-10B981?style=flat-square" alt="OpenAI Codex" />
@@ -24,14 +24,17 @@
 
 ## 简介
 
-**Codex Bridge** 是面向 **Google Antigravity** 的开源插件与技能（`/codex-bridge`），内置 **MCP 服务器与 Codex 桌面端原生中继**，直接打通 **Gemini（Antigravity）** 与本机已登录的 **OpenAI Codex 桌面端 / CLI**。
+**Codex Bridge** 是面向 **Google Antigravity** 的开源插件与技能（`/codex-bridge`），融合**插件内置原生中继 MCP** 与**零配置官方 `codex queue` + `codex app-server` 原生队列**双引擎，让 **Gemini（Antigravity）** 与本机已登录的 **OpenAI Codex 桌面端 / CLI** 在同一个可见聊天中无损协作。
 
-核心特性：
-- **零抢占鼠标与窗口焦点**：插件内置的 `codex-desktop` MCP 通过 Codex 桌面端原生工具管道（`CODEX_APP_TOOLS_PIPE_PATH`）与伴生中继通信，发送消息时不唤起窗口、不移动鼠标、不打断用户当前操作，对话依然实时显示在 Codex 桌面端界面中。
-- **单仓库内置，无需外部全局 MCP 包**：Antigravity 侧 MCP（`mcp_config.json` + `mcp/codex-desktop-mcp.mjs`）与 Codex 侧伴生中继（`mcp/native-relay-companion.mjs`）均打包在本插件内，不依赖 Claude Desktop 账号，也不修改 Antigravity 宿主 `config.json`。
-- **支持新建桌面聊天与多轮续接**：原生支持 `list_codex_projects`、`list_codex_threads`、`create_codex_thread`、`send_to_codex_thread`、`read_codex_thread` 与 `read_codex_delivery`，人类可在 Codex 桌面端随时插话。
-- **无损 UTF-8 交接与防重发**：长任务书以 UTF-8 Markdown 信封写入 `.codex-bridge/<topic>/`，基于 UUID `requestId` 持久化回执防重复投递。
-- **上游协议同步追踪**：通过 `mcp/upstream-manifest.json` 与 `mcp/sync-upstream.mjs` 跟踪上游 `buidangminh23/codex-mcp-bridge` 的原生管道协议演进。
+### v1.4.0 核心亮点
+
+- **双原生引擎，全程零抢占鼠标与窗口焦点**：
+  - **插件内置 MCP（`codex-bridge_codex-desktop` + `codex-bridge-relay`）**：直接通信 Codex 桌面端原生工具管道（`CODEX_APP_TOOLS_PIPE_PATH`），支持在后台**直接新建桌面可见聊天**（`create_codex_thread`）、续发已有聊天、按需覆盖 `model`/`thinking` 并持久化 `requestId` 去重回执，单插件自包含，无需外部全局 MCP 包，也不要求 Claude Desktop 账号。
+  - **零配置原生桌面队列（`codex_bridge.py` + `codex queue` + `app-server`）**：克隆即可在 Windows 与 macOS 开箱即用，**无需 Node.js、无需 MCP 初始化、无需 Claude Desktop、无需系统辅助功能权限**，同样零抢占鼠标与焦点。
+- **人机同频的可见聊天**：Gemini 发出的交接直接进入 Codex 桌面端对应项目的真实聊天窗口，你可以在界面中实时观看文件改动、命令输出与思考过程，随时亲自插话补充，三方共享同一条上下文。
+- **聊天一键发现与长任务异步投递**：`codex_bridge.py threads --cwd` 一键列出当前项目所有可见桌面聊天（含 `thread_id`、`chat_url`、模型与推理强度）；`send --no-wait` 支持长耗时实验任务即投即返，后续随时通过 `history` 或重跑 `send` 收口回复。
+- **无损 UTF-8 交接与超长文本保护**：原文逐字保存至 `.codex-bridge/<topic>/turn-NNN-request.md` 并记录 SHA-256；队列模式下超长正文（约 6000 字符以上）自动切换为原文文件路径引用，绕过 Windows 命令行长度限制。
+- **上游协议同步追踪**：通过 [mcp/upstream-manifest.json](./mcp/upstream-manifest.json) 与 [mcp/sync-upstream.mjs](./mcp/sync-upstream.mjs) 跟踪上游 `buidangminh23/codex-mcp-bridge` 原生管道演进。
 
 ---
 
@@ -50,7 +53,7 @@
 </p>
 
 <details>
-<summary>查看内置原生中继时序图（Mermaid）</summary>
+<summary>查看双引擎交互时序图（Mermaid）</summary>
 
 ```mermaid
 sequenceDiagram
@@ -58,19 +61,22 @@ sequenceDiagram
     actor User as 开发者
     participant AGY as Antigravity (Gemini)<br/>/codex-bridge
     participant MCP as 插件内置 MCP<br/>(codex-desktop-mcp.mjs)
-    participant Relay as Codex 伴生中继<br/>(native-relay-companion.mjs)
-    participant Codex as Codex 桌面端原生管道<br/>(CODEX_APP_TOOLS_PIPE_PATH)
+    participant CLI as 零配置原生队列<br/>(codex_bridge.py)
+    participant Codex as Codex 桌面端<br/>(原生工具管道 / queue_1.sqlite)
 
     User->>AGY: 调用 /codex-bridge 委派或咨询任务
-    AGY->>MCP: 调用 list_codex_threads / send_to_codex_thread
-    MCP->>Relay: 通过本地 0600 Unix Socket / Named Pipe 转发 NDJSON 请求
-    Relay->>Codex: 经 4 字节帧 JSON-RPC 调用 codex_app 原生工具
-    Codex-->>User: 桌面聊天实时展示消息与回复（无抢焦点、无移动鼠标）
-    opt 人类随时介入
-        User->>Codex: 直接在 Codex 桌面端补充要求
+    alt 通道 1A：内置原生中继已就绪（支持后台新建聊天）
+        AGY->>MCP: create_codex_thread / send_to_codex_thread
+        MCP->>Codex: 经本地 0600 Socket 与伴生中继直连原生管道
+    else 通道 1B：零配置开箱即用（Windows & macOS）
+        AGY->>CLI: threads --cwd 定位已有聊天 UUID
+        CLI->>Codex: 官方 codex queue 投递（超长自动引用原文文件）
     end
-    AGY->>MCP: 调用 read_codex_thread 读取最新轮次与完整回复
-    MCP-->>AGY: 返回完整对话历史与最终答复
+    Codex-->>User: 桌面端实时展示消息与回复（无抢占鼠标与焦点）
+    opt 人类随时介入
+        User->>Codex: 直接在 Codex 桌面端补充要求或微调
+    end
+    AGY->>Codex: read_codex_thread / history 读取完整回复与新增历史
 ```
 
 </details>
@@ -79,12 +85,12 @@ sequenceDiagram
 
 ## 跨平台通道矩阵
 
-| 优先级 | 适用平台 | 使用通道 | 桌面前端可见 | 是否抢占鼠标或焦点 |
-| :---: | --- | --- | :---: | :---: |
-| **1（默认优先）** | **Windows & macOS** | 插件内置 `codex-desktop` MCP + `codex-bridge-relay` | **是** | **否** |
-| **2（兼容外部）** | **Windows & macOS** | 外部 `agent-bridge` MCP | **是** | **否** |
-| **3（macOS 回退）** | **仅 macOS** | `codex_bridge.py` + `agent-desktop` | **是** | 会激活窗口 |
-| **4（显式无头）** | **Windows & macOS** | `codex_bridge.py send --exec` | 否（后台独立） | **否** |
+| 优先级 | 适用平台 | 使用通道 | 桌面前端可见 | 零抢占鼠标与焦点 | 后台新建桌面聊天 | 额外依赖 |
+| :---: | --- | --- | :---: | :---: | :---: | --- |
+| **1A（功能完整）** | **Windows & macOS** | 插件内置 `codex-desktop` MCP + `codex-bridge-relay` | **是** | **是** | **支持** | Node.js 22.13+（一次性初始化） |
+| **1B（开箱即用）** | **Windows & macOS** | `codex_bridge.py`（官方 `codex queue` + `app-server`） | **是** | **是** | 需先在桌面建聊天 | **无（仅 Python 3.10+）** |
+| **2（可选回退）** | **仅 macOS** | `codex_bridge.py --transport ui` | **是** | 否（激活窗口） | 支持 | `agent-desktop` + 辅助功能权限 |
+| **3（显式无头）** | **Windows & macOS** | `codex_bridge.py send --exec` | 否（后台独立） | **是** | 独立后台线程 | 无 |
 
 ---
 
@@ -102,44 +108,62 @@ git clone https://github.com/Pluto-42/codex-bridge.git "$HOME/.gemini/config/plu
 git clone https://github.com/Pluto-42/codex-bridge.git "$env:USERPROFILE\.gemini\config\plugins\codex-bridge"
 ```
 
-> 环境要求：**Node.js 22.13+**、**Python 3.10+**，本机已安装并登录 **OpenAI Codex 桌面端**。
+> 基础前提：**Python 3.10+** 与本机已登录的 **OpenAI Codex 桌面端**（Windows MSIX / `LOCALAPPDATA` 与 macOS `.app` 内置 `codex` 均会自动发现）。
 
-### 第二步：安装内置 MCP 依赖并初始化 Codex 伴生中继
+### 第二步：按需启用通道
 
-**macOS：**
+#### 零配置立即可用（通道 1B：官方原生队列，Windows & macOS 通用）
+
+无需安装任何额外依赖，直接自检并列出当前项目的可见聊天：
+
 ```bash
+# macOS / Linux（Windows PowerShell 使用 python 并设置 $env:PYTHONUTF8 = "1"）
+bridge="$HOME/.gemini/config/plugins/codex-bridge/skills/codex-bridge/scripts/codex_bridge.py"
+python3 "$bridge" check --cwd "/path/to/your-project"
+python3 "$bridge" threads --cwd "/path/to/your-project"
+```
+
+#### 启用插件内置 MCP（通道 1A：支持后台新建桌面聊天与模型原生 MCP 调用）
+
+需 **Node.js 22.13+**，执行一次依赖安装与 Codex 伴生中继注册：
+
+```bash
+# macOS
 npm --prefix "$HOME/.gemini/config/plugins/codex-bridge/mcp" install
 node "$HOME/.gemini/config/plugins/codex-bridge/mcp/setup-relay.mjs"
 ```
 
-**Windows（PowerShell）：**
 ```powershell
+# Windows PowerShell
 npm --prefix "$env:USERPROFILE\.gemini\config\plugins\codex-bridge\mcp" install
 node "$env:USERPROFILE\.gemini\config\plugins\codex-bridge\mcp\setup-relay.mjs"
 ```
 
-`setup-relay.mjs` 会自动完成两件事：
-1. 在 `~/.codex/config.toml` 中注册 `codex-bridge-relay`（macOS 自动使用 Codex 桌面端自带 OpenAI 签名的 `cua_node` 运行，并配置 `env_vars` 透传 `CODEX_APP_TOOLS_PIPE_PATH`）。
-2. 初始化专用的内部执行线程 ID，写入 `~/.codex/codex-bridge-relay.json`（权限 `0600`）。
+完成后**重启一次 Codex 桌面端**，Antigravity 会自动读取插件根目录的 `mcp_config.json` 加载 `codex-bridge_codex-desktop` MCP。
 
-完成后**重启一次 Codex 桌面端**即可让原生中继生效。Antigravity 会自动读取插件根目录的 `mcp_config.json` 并加载 `codex-bridge_codex-desktop` MCP 服务器。
-
-### 第三步：运行自检与测试
+### 第三步：测试与日常命令
 
 ```bash
-# 查看 Codex 侧伴生中继注册状态
+# 1. 测试插件内置 MCP 与原生管道伴生中继
+npm --prefix "$HOME/.gemini/config/plugins/codex-bridge/mcp" test
 node "$HOME/.gemini/config/plugins/codex-bridge/mcp/setup-relay.mjs" --status
 
-# 运行内置 MCP 与原生管道端到端测试
-npm --prefix "$HOME/.gemini/config/plugins/codex-bridge/mcp" test
-```
-
-### 同步上游协议更新
-
-本插件原生管道层同步自 [`buidangminh23/codex-mcp-bridge`](https://github.com/buidangminh23/codex-mcp-bridge)，跟踪清单位于 [mcp/upstream-manifest.json](./mcp/upstream-manifest.json)。随时可检查上游最新变化：
-
-```bash
+# 2. 同步或检查上游 buidangminh23/codex-mcp-bridge 协议变化
 node "$HOME/.gemini/config/plugins/codex-bridge/mcp/sync-upstream.mjs" --fetch
+
+# 3. 命令行原生队列发送（长任务可加 --no-wait 立即返回 queued 回执）
+python3 "$bridge" send \
+  --cwd "/path/to/project" \
+  --session-dir "/path/to/project/.codex-bridge/feature-x" \
+  --thread-id "<UUID>" \
+  --sandbox workspace-write \
+  --message-file "/path/to/project/.codex-bridge/feature-x/turn-001-input.md"
+
+# 4. 读取桌面聊天新增历史（--after 传上一轮的 codex_turn_id）
+python3 "$bridge" history \
+  --session-dir "/path/to/project/.codex-bridge/feature-x" \
+  --after "<last_codex_turn_id>" \
+  --output "/path/to/project/.codex-bridge/feature-x/history.json"
 ```
 
 ---
@@ -148,24 +172,59 @@ node "$HOME/.gemini/config/plugins/codex-bridge/mcp/sync-upstream.mjs" --fetch
 
 | 路径 | 用途 |
 | --- | --- |
-| `plugin.json` | Antigravity 插件清单（`v1.3.0`） |
-| `mcp_config.json` | Antigravity 自动加载的内置 MCP 配置（`${PLUGIN_ROOT}` / `${PLUGIN_DATA}`） |
-| `mcp/codex-desktop-mcp.mjs` | Antigravity 侧内置 MCP 服务器（7 个桌面聊天工具与持久化回执存储） |
-| `mcp/native-relay-companion.mjs` | Codex 桌面端侧伴生中继 MCP（连接 `CODEX_APP_TOOLS_PIPE_PATH`） |
+| `plugin.json` | Antigravity 插件清单（`v1.4.0`） |
+| `mcp_config.json` | Antigravity 自动加载的内置 MCP 声明（`${PLUGIN_ROOT}` / `${PLUGIN_DATA}`） |
+| `mcp/codex-desktop-mcp.mjs` | Antigravity 侧内置 MCP 服务器（7 个桌面聊天工具与持久化 `requestId` 回执） |
+| `mcp/native-relay-companion.mjs` | Codex 桌面端侧伴生中继 MCP（对接 `CODEX_APP_TOOLS_PIPE_PATH`） |
 | `mcp/native-relay-core.mjs` | 跨平台原生管道协议层、签名 Node 解析与本地 Socket 传输 |
-| `mcp/setup-relay.mjs` | 跨平台一键注册 / 检查 / 卸载 Codex 伴生中继脚本 |
-| `mcp/sync-upstream.mjs` | 上游协议源码拉取与版本比对脚本 |
-| `mcp/upstream-manifest.json` | 上游同步版本与文件映射清单 |
+| `mcp/setup-relay.mjs` | 跨平台一键注册 / 查询 / 卸载 Codex 伴生中继脚本 |
+| `mcp/sync-upstream.mjs` | 上游协议源码拉取与版本对比脚本 |
+| `mcp/upstream-manifest.json` | 上游协议同步版本与文件映射清单 |
 | `mcp/test/relay-and-mcp.test.mjs` | 原生管道、伴生中继与 MCP 服务器端到端集成测试 |
-| `skills/codex-bridge/SKILL.md` | Antigravity `/codex-bridge` 技能核心指令 |
+| `skills/codex-bridge/SKILL.md` | Antigravity `/codex-bridge` 技能核心路由与操作指令 |
 | `skills/codex-bridge/references/handoff-protocol.md` | 双智能体无损交接信封规范 |
-| `skills/codex-bridge/scripts/codex_bridge.py` | 命令行桥接工具（macOS 回退模式与 `--exec` 无头模式） |
-| `skills/codex-bridge/scripts/desktop_bridge.py` | macOS `agent-desktop` 与 `codex app-server` 客户端 |
+| `skills/codex-bridge/scripts/codex_bridge.py` | 零配置主桥接 CLI（`check` / `threads` / `send` / `history` / `status` / `list`） |
+| `skills/codex-bridge/scripts/desktop_bridge.py` | 官方 `codex queue` + `app-server` 传输层与可选 macOS UI 回退 |
+
+> 提示：在业务项目中使用本技能时，建议将 `.codex-bridge/` 加入项目的 `.gitignore`。
+
+---
+
+## 常见问题（FAQ）
+
+<details>
+<summary><strong>1. 需要安装外部 <code>@minhspark/codex-mcp-bridge</code> 或登录 Claude Desktop 吗？</strong></summary>
+
+完全不需要。通道 1A 已将所需的原生中继与 MCP 服务器裁剪内置到本插件内，不校验 Claude 账号；通道 1B 直接调用 OpenAI 官方自带的 `codex queue` 与 `codex app-server`，连 Node.js 都不需要即可在 Windows 和 macOS 上开箱使用。
+
+</details>
+
+<details>
+<summary><strong>2. 通道 1A（内置 MCP）与通道 1B（官方 <code>codex queue</code>）有什么区别？</strong></summary>
+
+两条通道在收发消息时都完全在后台运行，不会抢占鼠标或窗口焦点，对话都实时可见。区别在于：通道 1A 通过插件内置 MCP 原生支持**后台直接新建桌面聊天**（`create_codex_thread`）与结构化工具调用；通道 1B 零依赖开箱即用，支持 `--no-wait` 异步投递长实验任务，需要目标项目在 Codex 桌面端先存在一个聊天。
+
+</details>
+
+<details>
+<summary><strong>3. 长交接正文（例如数万字）在 Windows 下会超过命令行长度限制吗？</strong></summary>
+
+不会。`codex_bridge.py` 始终先将完整 UTF-8 原文保存至 `<session-dir>/turn-NNN-request.md` 并计算 SHA-256；一旦超过约 6000 字符安全阈值，队列消息自动改发精简头部与原文绝对路径，由 Codex 直接读取本地完整文件。
+
+</details>
+
+<details>
+<summary><strong>4. 为什么桌面模式下默认不通过 CLI 强制覆写模型？</strong></summary>
+
+桌面聊天默认沿用该聊天窗口自身的模型、推理强度与权限设置（可用 `threads` 查看当前配置）。如需临时覆盖，可使用通道 1A 的 `model`/`thinking` 参数，或在后台独立场景下显式使用 `--exec --model ... --reasoning-effort ...`。
+
+</details>
 
 ---
 
 ## 致谢与协议
 
-- Codex 桌面端原生管道中继协议参考开源项目 [`buidangminh23/codex-mcp-bridge`](https://github.com/buidangminh23/codex-mcp-bridge)（MIT License）。
-- macOS 本地辅助功能回退通道依托开源项目 [`vercel-labs/agent-desktop`](https://github.com/vercel-labs/agent-desktop)。
+- 零配置桌面队列与历史读取能力基于 OpenAI 官方 Codex CLI（`codex queue`、`codex app-server`、`codex exec`）。
+- 插件内置原生管道中继协议参考开源项目 [`buidangminh23/codex-mcp-bridge`](https://github.com/buidangminh23/codex-mcp-bridge)（MIT License）。
+- 可选 macOS 本地桌面辅助功能回退依托开源项目 [`vercel-labs/agent-desktop`](https://github.com/vercel-labs/agent-desktop)。
 - 本项目基于 [MIT License](./LICENSE) 开源。

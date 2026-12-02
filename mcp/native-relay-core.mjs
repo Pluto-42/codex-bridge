@@ -82,11 +82,13 @@ export function resolveCodexBin(explicit, { env = process.env, platform = proces
 
   if (platform === "darwin") {
     candidates.push(
+      "/Applications/Codex.app/Contents/Resources/codex",
+      "/Applications/Codex.app/Contents/Resources/codex-cli/bin/codex",
+      path.join(home, "Applications", "Codex.app", "Contents", "Resources", "codex"),
       `${CODEX_DESKTOP_RESOURCES_MACOS}/codex-cli/CodexCLI.app/Contents/MacOS/codex`,
       `${CODEX_DESKTOP_RESOURCES_MACOS}/codex-cli/bin/codex`,
       `${CODEX_DESKTOP_RESOURCES_MACOS}/codex`,
       path.join(home, "Applications", "ChatGPT.app", "Contents", "Resources", "codex-cli", "bin", "codex"),
-      "/Applications/Codex.app/Contents/Resources/codex-cli/bin/codex",
       path.join(home, ".codex", ".sandbox-bin", "codex"),
     );
   } else if (platform === "win32") {
@@ -871,7 +873,7 @@ export async function bootstrapRelayThread(codexBin, { cwd = homeDir(), env = pr
 
   try {
     await call("initialize", {
-      clientInfo: { name: "codex-bridge-setup", title: "Codex Bridge Setup", version: "1.3.0" },
+      clientInfo: { name: "codex-bridge-setup", title: "Codex Bridge Setup", version: "1.4.0" },
       capabilities: { experimentalApi: true },
     });
     proc.stdin.write(`${JSON.stringify({ method: "initialized" })}\n`);

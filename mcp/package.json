@@ -1,6 +1,6 @@
 {
   "name": "codex-bridge-mcp",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "private": true,
   "type": "module",
   "description": "Bundled MCP server and Codex Desktop native relay for the codex-bridge Antigravity plugin.",

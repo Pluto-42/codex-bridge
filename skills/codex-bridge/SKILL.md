@@ -2,9 +2,11 @@
 name: codex-bridge
 description: >-
   Send Gemini handoffs to a visible Codex desktop chat in the active local project
-  on Windows and macOS using the bundled native-relay MCP server (no mouse or window
-  focus stealing), read shared transcripts and full replies, or run an explicit
-  headless Codex CLI fallback when requested.
+  on Windows and macOS without stealing mouse or focus, using either the bundled
+  native-relay MCP server (supports creating and continuing desktop chats) or the
+  zero-dependency official codex queue + codex app-server CLI transport (supports
+  thread discovery and async --no-wait runs), read shared transcripts and full
+  replies, or run an explicit headless Codex CLI fallback when requested.
 ---
 
 # Codex Bridge
@@ -15,80 +17,102 @@ description: >-
 
 按以下优先级选择桌面通道，不要在未向用户说明的情况下静默切换为无头 `--exec`：
 
-| 优先级 | 适用平台与条件 | 使用通道 | 说明 |
-| --- | --- | --- | --- |
-| **1（默认优先）** | **Windows & macOS**，本插件自带的 `codex-bridge_codex-desktop` MCP 已就绪（`codex_bridge_status` 返回 `ready: true`） | 插件内置 `codex-desktop` MCP + `codex-bridge-relay` | 直接通过 Codex 桌面端原生工具管道收发消息，**不移动鼠标、不抢占窗口焦点**，支持新建桌面聊天与续发已有聊天，无外部全局 MCP 依赖。 |
-| **2（兼容外部 MCP）** | **Windows & macOS**，已单独挂载外部 `agent-bridge` MCP | `agent-bridge` MCP | 兼容既有 `@minhspark/codex-mcp-bridge` 配置。 |
-| **3（macOS 桌面脚本回退）** | **仅 macOS**，原生中继未就绪且已安装 `agent-desktop` 并授予辅助功能权限 | `codex_bridge.py`（默认桌面模式） | 通过 `agent-desktop` + `codex app-server` 驱动桌面端（发送时会唤起 Codex 窗口）。Windows 上禁止使用此无 `--exec` 路径。 |
-| **4（显式无头回退）** | **Windows & macOS**，用户明确要求后台非交互运行、命令行覆写模型参数或同意回退 | `codex_bridge.py send --exec` | 独立无头 CLI 会话，**不会出现在 Codex 桌面前端**。 |
+| 优先级 | 适用平台与条件 | 使用通道 | 零抢占鼠标与焦点 | 核心能力与说明 |
+| --- | --- | --- | :---: | --- |
+| **1A（插件内置 MCP，功能完整）** | **Windows & macOS**，本插件自带 `codex-bridge_codex-desktop` MCP 的 `codex_bridge_status` 返回 `ready: true` | 插件内置 `codex-desktop` MCP + `codex-bridge-relay` | **是** | 直接对接 Codex 桌面端原生工具管道；支持**后台新建桌面可见聊天**（`create_codex_thread`）、续发已有聊天、可选 `model`/`thinking` 覆盖与 `requestId` 持久化防重发；无需 Claude Desktop 或外部全局 MCP 包。 |
+| **1B（零配置原生队列，开箱即用）** | **Windows & macOS**，本机已登录 Codex 桌面端（无需 Node/MCP 初始化或伴生中继未启动时直接可用） | `codex_bridge.py` 原生桌面队列模式（官方 `codex queue` + `codex app-server`） | **是** | **零第三方依赖**：无需 Node.js、无需 MCP 注册、无需 Claude Desktop、无需系统辅助功能权限；支持 `threads` 一键发现项目可见聊天、`send` 同步落盘回复、长任务 `--no-wait` 异步投递与超长正文自动引用原文文件。 |
+| **2（可选 macOS 界面回退）** | **仅 macOS**，内置 MCP 未就绪且需省略 `--thread-id` 自动新建桌面聊天，已安装 `agent-desktop` 并授予辅助功能权限 | `codex_bridge.py --transport ui` | 否（会激活窗口） | 通过 `agent-desktop` 驱动桌面端新建聊天；Windows 上禁止使用 `--transport ui`（Antigravity Windows 终端内 `EnumWindows` 无法枚举顶层窗口）。 |
+| **3（显式无头回退）** | **Windows & macOS**，用户明确要求后台独立非交互运行、命令行覆写 `--model`/`--reasoning-effort`/`--sandbox` 且无需桌面可见，或确认回退 | `codex_bridge.py send --exec` | **是** | 独立无头 CLI 会话，**不会出现在 Codex 桌面前端**。 |
 
 ---
 
-## 一、优先通道：插件内置 `codex-desktop` MCP（零抢占鼠标与焦点）
+## 一、通道 1A：插件内置 `codex-desktop` MCP（支持后台新建与续发）
 
-插件自带 MCP 服务器位于本插件根目录的 `mcp_config.json` 与 `mcp/` 中，挂载后的 MCP 服务名通常为 `codex-bridge_codex-desktop`。
+插件根目录通过 `mcp_config.json` 与 `mcp/` 自动提供 `codex-bridge_codex-desktop` MCP 服务器。
 
-### 1. 检查中继状态与目标聊天
-
+### 1. 检查状态与定位目标聊天
 1. 调用 `codex_bridge_status`，确认 `ready === true`。
-   - 若返回 `ready: false` 且尚未初始化本机伴生中继，引导或协助执行：
+   - 若返回 `ready: false`：本轮可直接切换至 **通道 1B（原生桌面队列 `codex_bridge.py`）** 立即执行，无需阻断用户；若用户希望启用后台新建聊天能力，可提示在终端运行一次初始化并重启 Codex 桌面端：
      ```bash
      npm --prefix "$HOME/.gemini/config/plugins/codex-bridge/mcp" install
      node "$HOME/.gemini/config/plugins/codex-bridge/mcp/setup-relay.mjs"
      ```
-     完成后重启一次 Codex 桌面端，使其拉起 `codex-bridge-relay` 伴生中继。
-2. 调用 `list_codex_threads`（传入 `cwd` 为当前本地项目根目录绝对路径），获取当前项目在 Codex 桌面端中已有的可见聊天列表（`threadId`、`title`、`status`、`chatUrl`）。
+2. 调用 `list_codex_threads`（传入 `cwd` 为当前本地项目根目录绝对路径），查看当前项目已有可见聊天（`threadId`、`title`、`status`、`chatUrl`）。
 3. **目标聊天确认规则**：
-   - 用户明确指定了已有聊天的标题或 `codex://threads/<UUID>` 时，核对匹配后使用 `send_to_codex_thread` 续发。
-   - 当前项目尚无合适聊天或用户希望新建聊天时，先用 `list_codex_projects` 确认该项目已在 Codex 桌面端打开保存，再调用 `create_codex_thread` 直接在后台新建桌面可见聊天并发送首条消息。
+   - 续接指定聊天时，核对标题或 `codex://threads/<UUID>` 后调用 `send_to_codex_thread`。
+   - 需要新建可见聊天时，先调用 `list_codex_projects` 确认该项目已在 Codex 桌面端保存，再调用 `create_codex_thread` 直接在后台创建桌面可见聊天并发送首条消息。
 
-### 2. 准备无损交接内容
-
-- 涉及较长任务书、代码片段、约束清单或文件路径时，先用 `write_file` 将完整 UTF-8 交接正文写入 `<workspace>/.codex-bridge/<topic>/turn-NNN-request.md`（格式参考 [交接信封](./references/handoff-protocol.md)），保留用户原话、已验证事实、绝对路径与行号。
-- `prompt` 上限 `60000` 字符；超长内容直接引用上述 UTF-8 文件绝对路径，指示 Codex 完整读取。
-
-### 3. 发送、防重发与读取回复
-
-1. 每次新的逻辑发送都生成一个新的 UUID v4 作为 `requestId`：
-   - 续发已有聊天：调用 `send_to_codex_thread`（参数：`requestId`、`threadId`、`cwd`、`prompt`，可选 `model`、`thinking`）。
-   - 新建桌面聊天：调用 `create_codex_thread`（参数：`requestId`、`cwd`、`prompt`，可选 `title`、`model`、`thinking`）。
-2. **严禁盲目重发**：超时或结果不明时，保留原 `requestId` 调用 `read_codex_delivery` 查询持久化回执，禁止更换新 `requestId` 重复发送。
-3. **读取回复与新增对话**：发送返回 `status: "accepted"` 表示桌面端已接收，尚未完成生成。按需调用 `read_codex_thread`（参数：`threadId`、`turnLimit`、`includeOutputs`）查看运行状态、用户在桌面端亲自补充的新消息以及 Codex 的完整回复，并把 `chatUrl` 提供给用户。
+### 2. 无损交接、防重发与读取回复
+- 长任务书、代码片段、约束与文件路径先通过 `write_file` 写入 `<workspace>/.codex-bridge/<topic>/turn-NNN-request.md`（格式参考 [交接信封](./references/handoff-protocol.md)）。`prompt` 上限 `60000` 字符，超长内容在 `prompt` 中引用该文件绝对路径要求 Codex 完整读取。
+- 每次新发送生成唯一 UUID v4 作为 `requestId`：
+  - 续发已有聊天：`send_to_codex_thread`（参数：`requestId`、`threadId`、`cwd`、`prompt`，可选 `model`、`thinking`）。
+  - 新建桌面聊天：`create_codex_thread`（参数：`requestId`、`cwd`、`prompt`，可选 `title`、`model`、`thinking`）。
+- **严禁盲目重发**：超时或状态不明时，保留原 `requestId` 调用 `read_codex_delivery` 查询持久化回执，禁止更换新 `requestId` 重发。
+- **读取进展与完整回复**：发送返回 `status: "accepted"` 表示桌面端已接收。调用 `read_codex_thread`（参数：`threadId`、`turnLimit`、`includeOutputs`）查看执行状态、用户在桌面端的插话补充以及 Codex 的完整回复，并将 `chatUrl` 提供给用户。
 
 ---
 
-## 二、macOS 本地桌面脚本回退：`codex_bridge.py`
+## 二、通道 1B：零配置原生桌面队列 `codex_bridge.py`（官方 `codex queue` + `app-server`）
 
-仅在 **macOS** 且内置原生中继与外部 MCP 均不可用时，使用脚本 [codex_bridge.py](./scripts/codex_bridge.py)：
+脚本路径：
+- Windows PowerShell: `$bridge = "$env:USERPROFILE\.gemini\config\plugins\codex-bridge\skills\codex-bridge\scripts\codex_bridge.py"`
+- macOS / Linux: `bridge="$HOME/.gemini/config/plugins/codex-bridge/skills/codex-bridge/scripts/codex_bridge.py"`
 
-- `--cwd` 使用当前任务对应的 Codex 本地项目根目录；用户已在指定聊天讨论时，首次传入其聊天链接中的 UUID 作为 `--thread-id`，或从 `list --root "$project"` 查找先前绑定的目录；需要新聊天时用 `$project/.codex-bridge/<主题>/` 作为 `--session-dir` 并省略 `--thread-id`。
-- 侧边栏项目名与目录名不同时，首次传 `--project-name`。首次打开项目按 Codex 提示处理文件夹信任；有草稿或 Codex 正在回复时等发送入口恢复可用。
-- 用 UTF-8 文件保留用户原话、事实来源、文件绝对路径与本轮问题（参考 [交接信封](./references/handoff-protocol.md)）：
+### 1. 环境自检与发现可见桌面聊天
+1. 运行自检（确认 `status == "ok"`、`desktop_transport == "queue"`、`claude_dependency == false`）：
+   ```bash
+   # macOS / Linux（Windows PowerShell 使用 python 并设置 $env:PYTHONUTF8 = "1"）
+   python3 "$bridge" check --cwd "<project>"
+   ```
+2. 列出当前项目在 Codex 桌面端中**已存在**的可见聊天（返回 `thread_id`、`name`、`model`、`reasoning_effort`、`chat_url`）：
+   ```bash
+   python3 "$bridge" threads --cwd "<project>"
+   ```
+   - 如需跨项目核对路径，可加 `--all` 列出近期全部项目聊天。
+3. **目标聊天确认规则**：
+   - 官方 `codex queue` 向当前项目已存在的桌面聊天追加消息，不会凭空新建聊天。
+   - 若用户指定了聊天标题或 `codex://threads/<UUID>`，必须核对匹配。
+   - 若 `threads` 返回为空或用户需要全新聊天：若通道 1A 已就绪直接调用 `create_codex_thread`；否则提示用户在 Codex 桌面端打开 `<project>` 并新建一个聊天（选好模型、推理强度与权限），再重新运行 `threads` 获取 UUID，不要擅自静默切到无头 `--exec`。
 
+### 2. 准备无损 UTF-8 交接文件
+- 每次发送前用 `write_file` 将完整 UTF-8 正文写入 `<project>/.codex-bridge/<topic>/turn-NNN-input.md`（结构参考 [交接信封](./references/handoff-protocol.md)）。
+- 脚本会自动将原文逐字保存为 `<session-dir>/turn-NNN-request.md` 并计算 SHA-256；当正文超过命令行安全阈值（约 6000 字符 / 12000 字节）时，队列消息自动切换为精简头部加 `turn-NNN-request.md` 绝对路径与 SHA-256，要求 Codex 完整读取原文文件，避免 Windows 命令行长度超限。
+
+### 3. 发送消息与读取回复
+
+#### 同步任务（等待本轮完成并自动保存 `response_file`）
 ```bash
-bridge="$HOME/.gemini/config/plugins/codex-bridge/skills/codex-bridge/scripts/codex_bridge.py"
-python3 "$bridge" check
-python3 "$bridge" send --cwd "$project" --session-dir "$session" --message-file "$request"
+python3 "$bridge" send \
+  --cwd "<project>" \
+  --session-dir "<project>/.codex-bridge/<topic>" \
+  --thread-id "<UUID>" \
+  --sandbox workspace-write \
+  --message-file "<project>/.codex-bridge/<topic>/turn-001-input.md" \
+  --timeout 600
 ```
+- 同一主题后续轮次复用同一个 `--session-dir`，无需重复传入 `--thread-id`。
+- 桌面模式默认 `--sandbox read-only`（附带仅讨论或读取要求）；需要 Codex 修改工作区或运行实验时显式传 `--sandbox workspace-write`（实际执行权限由目标桌面聊天自身管理）。
+- 收到 `"status": "ok"` 回执后，用 `read_file` 完整读取 `response_file`，并把 `chat_url` 提供给用户。
 
-- 收到回执后完整读取 `response_file` 并把 `chat_url` 告诉用户。后续发送前用 `history` 读取同一聊天的新增轮次，`--after` 传上一轮回执的 `codex_turn_id`：
+#### 长耗时任务（训练、实验、长时间评测：使用 `--no-wait`）
+- 加上 `--no-wait` 后，消息投递进 Codex 桌面队列立即返回 `"status": "queued"` 回执（含 `chat_url`、`queue_id`、`marker`）并保留 `pending` 状态，不阻塞当前对话。
+- 后续可随时调用 `history` 查看进展，或使用**同一个原消息文件**再次运行 `send` 收口并保存 `response_file`（脚本按 SHA-256 与 marker 自动去重，绝不重复投递）。
 
-```bash
-python3 "$bridge" history --session-dir "$session" --after "$last_turn" --output "$session/history.json"
-```
-
-- 发送结果不明确时用原消息文件重跑 `send` 查询回执（脚本会自动去重）；`status --session-dir "$session"` 可查看绑定状态。
-- 桌面聊天默认附带仅讨论与读文件要求，需允许修改工作目录时加 `--sandbox workspace-write`。如需把已有命令行会话转入桌面端，在桌面端打开原聊天选择 **Fork chat**，再传入新分支 `--thread-id` 与原 `--session-dir`。
+### 4. 多轮续接与防重发规则
+- **先读历史再续发**：后续发送前运行 `history` 读取同一聊天的新增轮次（纳入用户在桌面端的补充与 Codex 最新回复），`--after` 传上一轮回执的 `codex_turn_id`：
+  ```bash
+  python3 "$bridge" history --session-dir "<project>/.codex-bridge/<topic>" --after "<last_turn_id>" --output "<project>/.codex-bridge/<topic>/history.json"
+  ```
+- **严禁重复发送**：发送超时或中断时，用**同一个原消息文件**重跑 `send` 续查回执；`status --session-dir "<session>"` 与 `list --root "<project>"` 可查看当前绑定与 `pending` 状态。
+- **已有 `--exec` 会话转入桌面端**：在 Codex 桌面端打开原聊天选择 **Fork chat**，再传入新分支 `--thread-id`。
 
 ---
 
 ## 三、显式无头回退（Windows & macOS 通用）
 
-**仅在用户明确要求后台非交互运行、需通过命令行覆写 `--model` / `--reasoning-effort` / `--sandbox`，或同意回退时使用**（未明说时需先告知用户此模式不会出现在 Codex 桌面前端）：
+**仅在用户明确要求后台独立非交互运行、需通过命令行覆写 `--model` / `--reasoning-effort` / `--sandbox`，或同意回退时使用**（未明说时需先告知用户此模式不会出现在 Codex 桌面前端）：
 
 ```bash
-# macOS / Linux（Windows PowerShell 使用 python 与 $env:USERPROFILE）
-bridge="$HOME/.gemini/config/plugins/codex-bridge/skills/codex-bridge/scripts/codex_bridge.py"
 python3 "$bridge" check --exec
 python3 "$bridge" send --exec \
   --cwd "<project>" \
@@ -99,15 +123,13 @@ python3 "$bridge" send --exec \
   --reasoning-effort high \
   --timeout 1800
 ```
-
-- 同一主题复用相同 `--session-dir` 即可自动续接 `codex_thread_id`。
-- 收到 JSON 回执后，完整读取 `response_file`。
+- 同一主题复用相同 `--session-dir` 自动续接 `codex_thread_id`；收到 JSON 回执后完整读取 `response_file`。
 
 ---
 
 ## 四、同步上游协议更新
 
-内置原生管道协议参考 `buidangminh23/codex-mcp-bridge`，版本与对应文件记录在 `mcp/upstream-manifest.json`。检查并拉取上游协议更新时运行：
+内置原生中继协议跟踪 `buidangminh23/codex-mcp-bridge`（记录于 `mcp/upstream-manifest.json`），可通过以下命令拉取上游源码并检查协议更新：
 
 ```bash
 node "$HOME/.gemini/config/plugins/codex-bridge/mcp/sync-upstream.mjs" --fetch

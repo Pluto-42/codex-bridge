@@ -18,7 +18,7 @@ import {
   threadUrl,
 } from "./native-relay-core.mjs";
 
-const VERSION = "1.3.0";
+const VERSION = "1.4.0";
 const DESKTOP_EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"];
 
 function canonicalDirectory(dirPath) {

@@ -1,6 +1,6 @@
 # 双智能体无损交接信封规范
 
-每次向对方智能体发送消息时，按下列结构组织 UTF-8 Markdown 文件，确保关键信息不遗漏、不失真。无需套用不相关段落，但凡存在的硬性约束、文件路径与数值必须原样保留。
+每次向对方智能体发送消息时，按下列结构组织 UTF-8 Markdown 文件，确保关键信息不遗漏、不失真。无需套用不相关段落，所有硬性约束、文件路径与数值必须原样保留。
 
 ## 推荐消息模板
 
@@ -29,7 +29,14 @@
 
 ## 续接轮次补充规则
 
-- **MCP 桌面通道（`agent-bridge`）**：长交接内容先落盘到 `<workspace>/.codex-bridge/<topic>/turn-NNN-request.md`，发送时使用 `send_to_agent_task` 引用该文件，并通过 `read_agent_task` 读取用户在 Codex 桌面端的新增补充和 Codex 的最终回复；发送结果不明确时保留同一个 `requestId` 调用 `read_agent_delivery` 核实，切勿重复发送。
-- **macOS 本地脚本通道 / `--exec` 通道（`codex_bridge.py`）**：复用同一个 `--session-dir`。每次准备后续消息前用 `history --after <上一轮 ID>` 读取用户在桌面端发送的消息和 Codex 的回复。后续交接只需写明新增事实、变更后的文件位置和新的具体问题。
+- **插件内置 MCP 通道（`codex-bridge_codex-desktop`）**：
+  - 长交接内容先写入 `<workspace>/.codex-bridge/<topic>/turn-NNN-request.md`，发送时在 `prompt` 中引用绝对路径；每次新发送生成唯一 UUID v4 作为 `requestId`。
+  - 超时或状态不明时保留同一个 `requestId` 调用 `read_codex_delivery` 核实回执，严禁换新 `requestId` 重复发送。
+  - 发送后按需调用 `read_codex_thread` 读取最新轮次（包含用户在桌面端的插话与 Codex 完整回复）。
+- **零配置原生队列通道 & `--exec` 通道（`codex_bridge.py`）**：
+  - 复用同一个 `--session-dir`，首次通过 `threads --cwd <project>` 选定目标聊天的 `--thread-id`。
+  - 每次准备后续消息前，先用 `history --session-dir <session> --after <上一轮 codex_turn_id>` 读取用户在桌面端的新增补充和 Codex 的最新回复。
+  - 当正文超过命令行安全长度（约 6000 字符 / 12000 字节）时，脚本会自动将完整原文写入 `turn-NNN-request.md` 并在队列消息中附带绝对路径与 SHA-256，要求 Codex 先完整读取原文文件。
+  - 若发送超时或使用了 `--no-wait`，保留**同一个原消息文件**再次运行 `send` 查询并保存回复，切勿修改原文重发造成重复投递。
 - 若上一轮对方提出了待确认项，本轮开头先逐条给出明确答复，再提出新请求。
-- 若需要核对信息完整性，双方均可通过同目录下的 `turn-NNN-request.md`、`turn-NNN-response.md` 及 `session.json` 中的 SHA-256 校验值溯源原始文本。
+- 需要核对信息完整性时，双方均可通过同目录下的 `turn-NNN-request.md`、`turn-NNN-response.md` 与 `session.json` 中的 SHA-256 校验值溯源原始文本。

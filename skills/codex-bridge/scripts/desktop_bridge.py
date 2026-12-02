@@ -1,9 +1,11 @@
 import contextlib
+import datetime
 import hashlib
 import json
 import os
 import pathlib
 import queue
+import re
 import shutil
 import subprocess
 import threading
@@ -16,10 +18,31 @@ DESKTOP_APP = "com.openai.codex" if os.name != "nt" else "ChatGPT"
 INTERACTIVE_SOURCES = ("vscode", "cli")
 COMPOSER_NAMES = {"Do anything", "Work with Codex", "Ask anything"}
 DESKTOP_INPUT_LIMIT = 128 * 1024
+QUEUE_INLINE_CHAR_LIMIT = 6000
+QUEUE_INLINE_BYTE_LIMIT = 12000
+UUID_PATTERN = re.compile(
+    r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b",
+    re.IGNORECASE,
+)
 
 
 def thread_url(thread_id: str) -> str:
     return f"codex://threads/{uuid.UUID(thread_id)}"
+
+
+def normalize_path(value: str | pathlib.Path) -> pathlib.Path:
+    text = str(value)
+    if os.name == "nt" and text.startswith("\\\\?\\"):
+        text = text[4:]
+    return pathlib.Path(text).expanduser().resolve()
+
+
+def same_path(a: str | pathlib.Path, b: str | pathlib.Path) -> bool:
+    pa = normalize_path(a)
+    pb = normalize_path(b)
+    if os.name == "nt":
+        return os.path.normcase(str(pa)) == os.path.normcase(str(pb))
+    return pa == pb
 
 
 def open_desktop(url: str) -> None:
@@ -29,12 +52,57 @@ def open_desktop(url: str) -> None:
         subprocess.run(["open", "-b", DESKTOP_APP, url], check=True, timeout=15)
 
 
-def desktop_command(*arguments: str, payload: bytes | None = None) -> dict:
+def find_agent_desktop() -> str | None:
     command = shutil.which("agent-desktop")
     if not command and os.name != "nt":
         installed = pathlib.Path.home() / ".local" / "bin" / "agent-desktop"
         if os.access(installed, os.X_OK):
             command = str(installed)
+    return command
+
+
+def supports_queue(codex_bin: pathlib.Path) -> bool:
+    try:
+        completed = subprocess.run(
+            [str(codex_bin), "queue", "--help"],
+            capture_output=True,
+            timeout=10,
+            check=False,
+        )
+        return completed.returncode == 0
+    except Exception:
+        return False
+
+
+def is_desktop_app_running() -> bool | None:
+    try:
+        if os.name == "nt":
+            completed = subprocess.run(
+                ["tasklist", "/FO", "CSV", "/NH"],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=5,
+                check=False,
+            )
+            if completed.returncode != 0:
+                return None
+            lower = completed.stdout.lower()
+            return ('"chatgpt.exe"' in lower) or ('"codex.exe"' in lower)
+        completed = subprocess.run(
+            ["pgrep", "-fi", r"(Codex|ChatGPT)\.app"],
+            capture_output=True,
+            timeout=5,
+            check=False,
+        )
+        return completed.returncode == 0
+    except Exception:
+        return None
+
+
+def desktop_command(*arguments: str, payload: bytes | None = None) -> dict:
+    command = find_agent_desktop()
     if not command:
         raise FileNotFoundError("找不到 agent-desktop，请将已安装的可执行文件加入 PATH")
     result = subprocess.run(
@@ -103,7 +171,7 @@ def wait_for_composer(is_existing_chat: bool, project_name: str, chat_name: str 
 class HistoryClient:
     def __init__(self, codex_bin: pathlib.Path, cwd: pathlib.Path) -> None:
         self.codex_bin = codex_bin
-        self.cwd = cwd
+        self.cwd = normalize_path(cwd)
         self.next_id = 0
         self.messages = queue.Queue()
 
@@ -116,7 +184,7 @@ class HistoryClient:
         threading.Thread(target=self.read_messages, daemon=True).start()
         try:
             self.call("initialize", {
-                "clientInfo": {"name": "codex-bridge", "title": "Codex Bridge", "version": "1.1.0"},
+                "clientInfo": {"name": "codex-bridge", "title": "Codex Bridge", "version": "1.4.0"},
                 "capabilities": {"experimentalApi": True},
             })
             self.write({"method": "initialized"})
@@ -126,13 +194,15 @@ class HistoryClient:
         return self
 
     def __exit__(self, *_):
-        self.process.stdin.close()
+        if self.process.stdin and not self.process.stdin.closed:
+            self.process.stdin.close()
         try:
             self.process.wait(timeout=3)
         except subprocess.TimeoutExpired:
             self.process.kill()
             self.process.wait()
-        self.process.stdout.close()
+        if self.process.stdout and not self.process.stdout.closed:
+            self.process.stdout.close()
 
     def read_messages(self) -> None:
         for line in self.process.stdout:
@@ -165,11 +235,32 @@ class HistoryClient:
     def thread(self, thread_id: str) -> dict:
         return self.call("thread/read", {"threadId": thread_id, "includeTurns": False})["thread"]
 
-    def recent_threads(self) -> list[dict]:
-        return self.call("thread/list", {
-            "cwd": [str(self.cwd)], "limit": 20, "sortKey": "updated_at", "modelProviders": [],
-            "sourceKinds": list(INTERACTIVE_SOURCES), "useStateDbOnly": True,
-        })["data"]
+    def recent_threads(self, limit: int = 20, all_projects: bool = False) -> list[dict]:
+        params = {
+            "limit": limit,
+            "sortKey": "updated_at",
+            "modelProviders": [],
+            "sourceKinds": list(INTERACTIVE_SOURCES),
+            "useStateDbOnly": True,
+        }
+        if not all_projects:
+            params["cwd"] = [str(self.cwd)]
+        data = self.call("thread/list", params)["data"]
+        if not data and not all_projects and os.name == "nt":
+            # Windows 上如果 state DB 中的盘符大小写或 \\?\ 前缀不同，退回本地路径规范化匹配
+            fallback_params = {
+                "limit": max(limit, 50),
+                "sortKey": "updated_at",
+                "modelProviders": [],
+                "sourceKinds": list(INTERACTIVE_SOURCES),
+                "useStateDbOnly": True,
+            }
+            fallback = self.call("thread/list", fallback_params)["data"]
+            data = [
+                item for item in fallback
+                if item.get("cwd") and same_path(item["cwd"], self.cwd)
+            ][:limit]
+        return data
 
     def turns(self, thread_id: str, limit: int, cursor: str | None = None) -> dict:
         params = {"threadId": thread_id, "limit": limit, "itemsView": "full"}
@@ -178,13 +269,71 @@ class HistoryClient:
         return self.call("thread/turns/list", params)
 
 
+def _format_epoch_iso(epoch: int | float | None) -> str | None:
+    if epoch is None:
+        return None
+    try:
+        return datetime.datetime.fromtimestamp(epoch).astimezone().isoformat()
+    except Exception:
+        return None
+
+
+def list_desktop_threads(
+    codex_bin: pathlib.Path,
+    cwd: pathlib.Path,
+    limit: int = 20,
+    all_projects: bool = False,
+) -> list[dict]:
+    with HistoryClient(codex_bin, cwd) as history:
+        raw_threads = history.recent_threads(limit=limit, all_projects=all_projects)
+    formatted: list[dict] = []
+    for item in raw_threads:
+        tid = item["id"]
+        formatted.append({
+            "thread_id": tid,
+            "name": item.get("name"),
+            "chat_url": thread_url(tid),
+            "cwd": item.get("cwd"),
+            "source": item.get("source"),
+            "originator": item.get("originator"),
+            "model": item.get("model"),
+            "reasoning_effort": item.get("reasoningEffort"),
+            "preview": item.get("preview"),
+            "created_at": item.get("createdAt"),
+            "updated_at": item.get("updatedAt"),
+            "updated_at_iso": _format_epoch_iso(item.get("updatedAt")),
+        })
+    return formatted
+
+
 def user_text(turn: dict) -> list[str]:
     return [part["text"] for item in turn["items"] if item["type"] == "userMessage"
             for part in item["content"] if part["type"] == "text"]
 
 
+def extract_final_answers(turn: dict) -> list[str]:
+    final_answers = [
+        item["text"]
+        for item in turn.get("items", [])
+        if item.get("type") == "agentMessage"
+        and item.get("phase") == "final_answer"
+        and (item.get("text") or "").strip()
+    ]
+    if final_answers:
+        return final_answers
+    if turn.get("status") == "completed":
+        return [
+            item["text"]
+            for item in turn.get("items", [])
+            if item.get("type") == "agentMessage"
+            and item.get("phase") is None
+            and (item.get("text") or "").strip()
+        ]
+    return []
+
+
 def validate_thread(thread: dict, cwd: pathlib.Path) -> None:
-    if pathlib.Path(thread["cwd"]).resolve() != cwd:
+    if not same_path(thread["cwd"], cwd):
         raise ValueError("聊天所属目录与 --cwd 不一致，请核对所选项目")
     if thread["source"] not in INTERACTIVE_SOURCES:
         raise ValueError("此会话由 codex exec 创建，请在桌面端执行 Fork chat，再用 --thread-id 指定分支")
@@ -199,11 +348,21 @@ def desktop_lock(path: pathlib.Path):
 
             handle.seek(0)
             msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            try:
+                yield
+            finally:
+                handle.seek(0)
+                with contextlib.suppress(OSError):
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
         else:
             import fcntl
 
             fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-        yield
+            try:
+                yield
+            finally:
+                with contextlib.suppress(OSError):
+                    fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
 
 def find_delivery(client: HistoryClient, pending: dict) -> tuple[str, dict] | None:
@@ -225,6 +384,160 @@ def find_delivery(client: HistoryClient, pending: dict) -> tuple[str, dict] | No
     return None
 
 
+def build_desktop_message(
+    marker: str,
+    request_file: pathlib.Path,
+    raw_message: bytes,
+    request_hash: str,
+    sandbox: str,
+    transport: str,
+) -> tuple[str, bool]:
+    header = f"Gemini · {marker}\n原文文件 {request_file}\n\n"
+    scope = "\n\n本轮仅讨论或读取项目内容，请勿修改文件。" if sandbox == "read-only" else ""
+    body = raw_message.decode("utf-8")
+    full_message = header + body + scope
+    if transport == "queue":
+        if (
+            len(full_message) > QUEUE_INLINE_CHAR_LIMIT
+            or len(full_message.encode("utf-8")) > QUEUE_INLINE_BYTE_LIMIT
+        ):
+            compact = (
+                header
+                + f"本轮交接正文较长（{len(raw_message)} 字节，SHA-256: {request_hash[:12]}），"
+                + "已完整无损写入上述 UTF-8 文件。请先完整读取上述原文文件，再严格按其中的全部要求处理并回复。"
+                + scope
+            )
+            return compact, True
+        return full_message, False
+
+    if len(full_message.encode("utf-8")) > DESKTOP_INPUT_LIMIT:
+        compact = header + "请先完整读取上述 UTF-8 原文文件，再处理其中的请求。" + scope
+        return compact, True
+    return full_message, False
+
+
+def format_available_threads_hint(threads: list[dict], cwd: pathlib.Path) -> str:
+    if not threads:
+        return (
+            f"当前项目（{cwd}）在 Codex 桌面端中还没有已存在的可见聊天。\n"
+            f"请先在 Codex 桌面端打开目录 {cwd} 并新建一个聊天（选好模型与权限），"
+            "然后运行 `codex_bridge.py threads --cwd <项目目录>` 获取 UUID 并传入 `--thread-id`。"
+        )
+    lines = [
+        f"原生队列模式（codex queue）需要指定已有桌面聊天的 --thread-id。当前项目（{cwd}）已发现以下可见聊天："
+    ]
+    for item in threads[:8]:
+        tid = item["id"]
+        name = item.get("name") or item.get("preview") or "(未命名)"
+        model = item.get("model") or "unknown"
+        effort = item.get("reasoningEffort")
+        model_desc = f"{model} ({effort})" if effort else model
+        lines.append(f"  - {name} | --thread-id {tid} | 模型: {model_desc} | {thread_url(tid)}")
+    lines.append("请选择一个聊天并传入 `--thread-id <UUID>`（复用同一 `--session-dir` 后无需重复传入）。")
+    return "\n".join(lines)
+
+
+def resolve_desktop_transport(
+    codex_bin: pathlib.Path,
+    selected_id: str | None,
+    requested_transport: str,
+    history: HistoryClient,
+    cwd: pathlib.Path,
+) -> str:
+    queue_ok = supports_queue(codex_bin)
+    if requested_transport == "queue":
+        if not queue_ok:
+            raise RuntimeError(f"当前 Codex CLI（{codex_bin}）不支持 `codex queue` 命令，请升级 Codex 桌面端")
+        if not selected_id:
+            raise ValueError(format_available_threads_hint(history.recent_threads(), cwd))
+        return "queue"
+
+    if requested_transport == "ui":
+        return "ui"
+
+    # auto: 已有聊天在 Windows/macOS 上均优先走零依赖的官方 codex queue
+    if selected_id:
+        if queue_ok:
+            return "queue"
+        if os.name != "nt" and find_agent_desktop():
+            return "ui"
+        raise RuntimeError(
+            f"当前 Codex CLI（{codex_bin}）不支持 `codex queue`，且未找到可用的 agent-desktop"
+        )
+
+    # 未指定 --thread-id 时：macOS 若装有 agent-desktop 可沿用 UI 自动新建聊天；其余情况提示选择已有聊天
+    if os.name != "nt" and find_agent_desktop():
+        return "ui"
+    raise ValueError(format_available_threads_hint(history.recent_threads(), cwd))
+
+
+def submit_queue_message(
+    codex_bin: pathlib.Path,
+    cwd: pathlib.Path,
+    thread_id: str,
+    message: str,
+    state: dict,
+    pending: dict,
+    save_state,
+    open_chat: bool = False,
+) -> str | None:
+    pending["transport"] = "queue"
+    pending["queued_at"] = datetime.datetime.now().astimezone().isoformat()
+    state["pending"] = pending
+    state["cwd"] = str(cwd)
+    state["backend"] = "desktop"
+    save_state()
+
+    env = os.environ.copy()
+    env["PYTHONUTF8"] = "1"
+    # 严禁传 --resume：Codex 桌面端会自动消费 queue_1.sqlite，传 --resume 在无独立 daemon 时会误报警告或非零退出
+    cmd = [
+        str(codex_bin),
+        "queue",
+        "-C",
+        str(cwd),
+        "--thread",
+        thread_id,
+        "--message",
+        message,
+    ]
+    completed = subprocess.run(
+        cmd,
+        cwd=str(cwd),
+        env=env,
+        capture_output=True,
+        timeout=30,
+        check=False,
+    )
+    stdout_text = (completed.stdout or b"").decode("utf-8", errors="replace").strip()
+    stderr_text = (completed.stderr or b"").decode("utf-8", errors="replace").strip()
+    combined = "\n".join(part for part in (stdout_text, stderr_text) if part)
+
+    if completed.returncode != 0:
+        if "queued message" not in combined.lower():
+            state.pop("pending", None)
+            save_state()
+            raise RuntimeError(
+                f"codex queue 投递失败（退出码 {completed.returncode}）：{combined or '无错误输出'}"
+            )
+
+    queue_id = None
+    for match in UUID_PATTERN.findall(combined):
+        if match.lower() != thread_id.lower():
+            queue_id = match
+            break
+    if queue_id:
+        pending["queue_id"] = queue_id
+    state["codex_thread_id"] = thread_id
+    save_state()
+
+    if open_chat:
+        with contextlib.suppress(Exception):
+            open_desktop(thread_url(thread_id))
+
+    return queue_id
+
+
 def submit_message(url, is_existing_chat, chat_name, project_name, message, state, pending, cwd, save_state) -> None:
     open_desktop(url)
     nodes, composer = wait_for_composer(is_existing_chat, project_name, chat_name)
@@ -240,28 +553,38 @@ def submit_message(url, is_existing_chat, chat_name, project_name, message, stat
     send = find_control(nodes, "button", {"Send", "Send message", "Send prompt"})
     if not send or "disabled" in send.get("states", []) or find_control(nodes, "button", {"Stop"}):
         raise RuntimeError("目标聊天暂时无法发送，消息仍在草稿中")
+    pending["transport"] = "ui"
     state["pending"] = pending
     state["cwd"] = str(cwd)
+    state["backend"] = "desktop"
     save_state()
     try:
         desktop_command("click", send["ref_id"])
     except DesktopActionError as error:
         if error.not_delivered:
-            state.pop("pending")
+            state.pop("pending", None)
             save_state()
         raise
 
 
-def send_desktop(args, codex_bin, cwd, session_dir, state, request_file, response_file, save_state, ui_lock) -> tuple[str, str]:
+def send_desktop(args, codex_bin, cwd, session_dir, state, request_file, response_file, save_state, ui_lock) -> dict:
     raw_message = request_file.read_bytes()
     request_hash = hashlib.sha256(raw_message).hexdigest()
     selected_id = args.thread_id or state.get("codex_thread_id")
     pending = state.get("pending")
+    requested_transport = getattr(args, "transport", "auto") or "auto"
+    no_wait = bool(getattr(args, "no_wait", False))
+    open_chat = bool(getattr(args, "open", False))
+
     with HistoryClient(codex_bin, cwd) as history:
         if pending:
             if pending["request_sha256"] != request_hash or args.thread_id not in (None, pending["thread_id"]):
                 raise ValueError("上一条消息仍待核实，请使用原消息文件续接，避免重复发送")
+            transport = pending.get("transport", "queue")
+            referenced_only = bool(pending.get("referenced_only", False))
+            queue_id = pending.get("queue_id")
         else:
+            transport = resolve_desktop_transport(codex_bin, selected_id, requested_transport, history, cwd)
             chat_name = None
             is_existing_chat = bool(selected_id)
             if selected_id:
@@ -272,19 +595,61 @@ def send_desktop(args, codex_bin, cwd, session_dir, state, request_file, respons
             else:
                 url = "codex://threads/new?" + urllib.parse.urlencode({"path": str(cwd)})
             pending = {
-                "thread_id": selected_id, "request_sha256": request_hash,
+                "thread_id": selected_id,
+                "request_sha256": request_hash,
                 "marker": uuid.uuid4().hex,
+                "transport": transport,
             }
             if selected_id:
                 recent = history.turns(selected_id, 1)["data"]
                 pending["previous_turn_id"] = recent[0]["id"] if recent else None
-            header = f"Gemini · {pending['marker']}\n原文文件 {request_file}\n\n"
-            scope = "\n\n本轮仅讨论或读取项目内容，请勿修改文件。" if args.sandbox == "read-only" else ""
-            message = header + raw_message.decode("utf-8") + scope
-            if len(message.encode("utf-8")) > DESKTOP_INPUT_LIMIT:
-                message = header + "请先完整读取上述 UTF-8 原文文件，再处理其中的请求。" + scope
-            with desktop_lock(ui_lock):
-                submit_message(url, is_existing_chat, chat_name, args.project_name or cwd.name, message, state, pending, cwd, save_state)
+            message, referenced_only = build_desktop_message(
+                pending["marker"], request_file, raw_message, request_hash, args.sandbox, transport,
+            )
+            pending["referenced_only"] = referenced_only
+            queue_id = None
+            if transport == "queue":
+                queue_id = submit_queue_message(
+                    codex_bin, cwd, selected_id, message, state, pending, save_state, open_chat=open_chat,
+                )
+            else:
+                with desktop_lock(ui_lock):
+                    submit_message(
+                        url, is_existing_chat, chat_name, args.project_name or cwd.name,
+                        message, state, pending, cwd, save_state,
+                    )
+
+        if no_wait:
+            # 立即做一次非阻塞检查：若极快已完成直接落盘，否则返回 queued 回执供后续追踪
+            delivery = find_delivery(history, pending)
+            if delivery:
+                thread_id, turn = delivery
+                if pending["thread_id"] != thread_id:
+                    validate_thread(history.thread(thread_id), cwd)
+                    pending["thread_id"] = thread_id
+                    save_state()
+                if turn["status"] == "completed":
+                    answers = extract_final_answers(turn)
+                    if answers:
+                        response_file.write_bytes("\n\n".join(answers).encode("utf-8"))
+                        state.pop("pending", None)
+                        return {
+                            "status": "ok",
+                            "thread_id": thread_id,
+                            "turn_id": turn["id"],
+                            "transport": transport,
+                            "queue_id": queue_id,
+                            "referenced_only": referenced_only,
+                        }
+            return {
+                "status": "queued",
+                "thread_id": pending.get("thread_id"),
+                "turn_id": None,
+                "transport": transport,
+                "queue_id": queue_id,
+                "marker": pending["marker"],
+                "referenced_only": referenced_only,
+            }
 
         deadline = time.monotonic() + args.timeout
         while time.monotonic() < deadline:
@@ -296,12 +661,18 @@ def send_desktop(args, codex_bin, cwd, session_dir, state, request_file, respons
                     pending["thread_id"] = thread_id
                     save_state()
                 if turn["status"] == "completed":
-                    answers = [item["text"] for item in turn["items"]
-                               if item["type"] == "agentMessage" and item.get("phase") == "final_answer"]
-                    if answers and any(answer.strip() for answer in answers):
+                    answers = extract_final_answers(turn)
+                    if answers:
                         response_file.write_bytes("\n\n".join(answers).encode("utf-8"))
-                        state.pop("pending")
-                        return thread_id, turn["id"]
+                        state.pop("pending", None)
+                        return {
+                            "status": "ok",
+                            "thread_id": thread_id,
+                            "turn_id": turn["id"],
+                            "transport": transport,
+                            "queue_id": queue_id,
+                            "referenced_only": referenced_only,
+                        }
                 # 读取进程无法判断桌面端是否仍在运行，暂时读到 interrupted 时继续等待。
                 finished = turn["status"] in {"failed", "completed"} or (
                     turn["status"] == "interrupted" and turn.get("completedAt") is not None
@@ -309,12 +680,18 @@ def send_desktop(args, codex_bin, cwd, session_dir, state, request_file, respons
                 if finished:
                     state["codex_thread_id"] = thread_id
                     state["backend"] = "desktop"
-                    state.pop("pending")
+                    state.pop("pending", None)
                     save_state()
                     raise RuntimeError(f"桌面聊天本轮状态为 {turn['status']}，没有可读取的最终回复。请查看 {thread_url(thread_id)}")
             time.sleep(1.25)
+
     location = thread_url(pending["thread_id"]) if pending["thread_id"] else str(session_dir)
-    raise TimeoutError(f"桌面聊天回复尚未确认。请查看 {location}，使用原消息再次运行以读取结果")
+    desktop_hint = ""
+    if is_desktop_app_running() is False:
+        desktop_hint = "（检测到 Codex 桌面端当前未运行，请打开 Codex 桌面端后它会自动消费排队消息）"
+    raise TimeoutError(
+        f"桌面聊天回复尚未确认{desktop_hint}。请查看 {location}，使用原消息再次运行以读取结果"
+    )
 
 
 def read_history(codex_bin: pathlib.Path, cwd: pathlib.Path, thread_id: str, after: str | None) -> dict:
@@ -327,13 +704,19 @@ def read_history(codex_bin: pathlib.Path, cwd: pathlib.Path, thread_id: str, aft
             for turn in page["data"]:
                 if turn["id"] == after:
                     return {"thread_id": thread_id, "turns": turns[::-1]}
+                messages = []
+                for item in turn.get("items", []):
+                    if item.get("type") == "userMessage":
+                        messages.append({"role": "user", "content": item["content"]})
+                    elif item.get("type") == "agentMessage" and item.get("phase") == "final_answer":
+                        messages.append({"role": "assistant", "text": item["text"]})
+                if not any(msg["role"] == "assistant" for msg in messages) and turn.get("status") == "completed":
+                    for answer in extract_final_answers(turn):
+                        messages.append({"role": "assistant", "text": answer})
                 turns.append({
-                    "id": turn["id"], "status": turn["status"], "messages": [
-                        {"role": "user", "content": item["content"]} if item["type"] == "userMessage"
-                        else {"role": "assistant", "text": item["text"]}
-                        for item in turn["items"] if item["type"] == "userMessage" or
-                        (item["type"] == "agentMessage" and item.get("phase") == "final_answer")
-                    ],
+                    "id": turn["id"],
+                    "status": turn["status"],
+                    "messages": messages,
                 })
             cursor = page.get("nextCursor")
             if not cursor:

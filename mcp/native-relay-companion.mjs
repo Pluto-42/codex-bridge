@@ -13,7 +13,7 @@ import {
   resolveRelayThreadId,
 } from "./native-relay-core.mjs";
 
-const VERSION = "1.3.0";
+const VERSION = "1.4.0";
 const log = (message) => process.stderr.write(`[codex-bridge-relay] ${message}\n`);
 
 function startWithRetry({ nativeTools, relayServer, retryDelayMs = 300, maxRetryDelayMs = 15000 }) {
