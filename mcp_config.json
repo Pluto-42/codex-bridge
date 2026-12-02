@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "codex-desktop": {
+      "command": "node",
+      "args": ["${PLUGIN_ROOT}/mcp/codex-desktop-mcp.mjs"],
+      "env": {
+        "CODEX_BRIDGE_DATA_DIR": "${PLUGIN_DATA}"
+      }
+    }
+  }
+}

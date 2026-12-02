@@ -1,0 +1,29 @@
+{
+  "upstreamRepo": "https://github.com/buidangminh23/codex-mcp-bridge.git",
+  "upstreamPackage": "@minhspark/codex-mcp-bridge",
+  "syncedVersion": "2.7.6",
+  "syncedAt": "2026-12-02",
+  "license": "MIT",
+  "trackedFiles": [
+    {
+      "upstream": "src/native-relay.mjs",
+      "local": "mcp/native-relay-core.mjs",
+      "notes": "4-byte framed JSON-RPC client for CODEX_APP_TOOLS_PIPE_PATH, codex_app tool schemas, Windows named-pipe discovery, and relay socket transport."
+    },
+    {
+      "upstream": "src/platform.mjs",
+      "local": "mcp/native-relay-core.mjs",
+      "notes": "resolveCodexBin and resolveCodexDesktopNodeBin (macOS OpenAI-signed cua_node discovery)."
+    },
+    {
+      "upstream": "src/native-relay-companion.mjs",
+      "local": "mcp/native-relay-companion.mjs",
+      "notes": "Codex-side companion MCP server bridging CODEX_APP_TOOLS_PIPE_PATH to local 0600 Unix socket / Windows named pipe."
+    },
+    {
+      "upstream": "scripts/install-native-relay.mjs",
+      "local": "mcp/setup-relay.mjs",
+      "notes": "Codex MCP registration with env_vars pass-through and executor thread bootstrap."
+    }
+  ]
+}
