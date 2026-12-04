@@ -13,7 +13,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-1.4.0-4F46E5?style=flat-square" alt="Version 1.4.0" />
+  <img src="https://img.shields.io/badge/version-1.5.0-4F46E5?style=flat-square" alt="Version 1.5.0" />
   <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS-0EA5E9?style=flat-square" alt="Windows | macOS" />
   <img src="https://img.shields.io/badge/host-Google%20Antigravity-6366F1?style=flat-square" alt="Google Antigravity" />
   <img src="https://img.shields.io/badge/target-OpenAI%20Codex-10B981?style=flat-square" alt="OpenAI Codex" />
@@ -26,11 +26,14 @@
 
 **Codex Bridge** is an open-source **Google Antigravity** plugin and skill (`/codex-bridge`) combining two zero-focus-stealing native transports so **Gemini (in Antigravity)** and your locally authenticated **OpenAI Codex Desktop app / CLI** collaborate inside the exact same visible chat thread.
 
-### Key Highlights (v1.4.0)
+### Key Highlights (v1.5.0)
 
+- **Autonomous New-Folder & Visible Chat Creation**:
+  - Gemini can target a **brand-new non-existent folder** or a local directory never opened in Codex Desktop before: automatically creates the directory, registers it as a trusted project (no manual `Trust folder` prompt), creates the desktop project and visible thread via official `codex app-server`, and dispatches the first prompt immediately with zero mouse or focus stealing.
+  - Available in both Channel 1A (`create_codex_thread` with `createDir`, `trustFolder`, `projectName`, `sandbox`) and Channel 1B (`codex_bridge.py send --create-dir --new-chat --title ...`).
 - **Dual Native Zero-Interference Engines (No Mouse or Focus Stealing)**:
-  - **Bundled MCP Server (`codex-bridge_codex-desktop` + `codex-bridge-relay`)**: Talks directly to Codex Desktop's native tools pipe (`CODEX_APP_TOOLS_PIPE_PATH`). Supports **creating new visible desktop chats in the background** (`create_codex_thread`), continuing existing chats, optional `model`/`thinking` overrides, and persistent `requestId` deduplication—fully self-contained inside the plugin with zero Claude Desktop requirement.
-  - **Zero-Config Official Queue Transport (`codex_bridge.py` + `codex queue` + `codex app-server`)**: Works out of the box on Windows and macOS with **Python 3.10+ only**—no Node.js, no MCP setup, no Claude Desktop, and no OS Accessibility permissions.
+  - **Bundled MCP Server (`codex-bridge_codex-desktop` + `codex-bridge-relay`)**: Talks directly to Codex Desktop's native tools pipe (`CODEX_APP_TOOLS_PIPE_PATH`). Supports **autonomous new-folder & visible chat creation** (`create_codex_thread`), continuing existing chats, optional `model`/`thinking` overrides, and persistent `requestId` deduplication—fully self-contained inside the plugin with zero Claude Desktop requirement.
+  - **Python CLI Transport (`codex_bridge.py` + `codex app-server` + `relay` / `codex queue`)**: Auto-detects the local native relay socket for instant new-chat activation, and also works out of the box with **Python 3.10+ only** over official `codex queue`—no Node.js, no MCP setup, no Claude Desktop, and no OS Accessibility permissions.
 - **Human-in-the-Loop Shared Chat**: Watch Codex edit files and run commands live in Codex Desktop, interleave your own messages directly in the UI, and let Gemini read both your follow-ups and Codex's verbatim replies.
 - **Thread Discovery & Async Dispatch**: Run `codex_bridge.py threads --cwd` to list visible desktop chats with UUIDs, `chat_url`, active model, and reasoning effort; pass `--no-wait` for long-running jobs so Codex executes asynchronously while Gemini tracks progress.
 - **Lossless UTF-8 Handoffs & Oversized Prompt Safety**: Requests are persisted verbatim to `<project>/.codex-bridge/<topic>/turn-NNN-request.md` with SHA-256 verification. Prompts beyond the safe CLI threshold (~6,000 chars) automatically switch to a compact file-path reference so Windows command-line limits never truncate a handoff.
@@ -42,8 +45,8 @@
 
 | Priority | Platform | Transport | Visible in Desktop UI | Zero Mouse / Focus Stealing | Background Chat Creation | Extra Dependencies |
 | :---: | --- | --- | :---: | :---: | :---: | --- |
-| **1A (Full MCP)** | **Windows & macOS** | Bundled `codex-desktop` MCP + `codex-bridge-relay` | **Yes** | **Yes** | **Yes** | Node.js 22.13+ (one-time setup) |
-| **1B (Zero-Config)** | **Windows & macOS** | `codex_bridge.py` (official `codex queue` + `app-server`) | **Yes** | **Yes** | Uses existing chat | **None (Python 3.10+ only)** |
+| **1A (Full MCP)** | **Windows & macOS** | Bundled `codex-desktop` MCP + `codex-bridge-relay` | **Yes** | **Yes** | **Yes (incl. new folders)** | Node.js 22.13+ (one-time setup) |
+| **1B (CLI Bridge)** | **Windows & macOS** | `codex_bridge.py` (official `app-server` + `relay` / `queue`) | **Yes** | **Yes** | **Yes (`--create-dir --new-chat`)** | **None (Python 3.10+ only)** |
 | **2 (Optional)** | **macOS Only** | `codex_bridge.py --transport ui` | **Yes** | No (activates window) | Yes | `agent-desktop` + Accessibility |
 | **3 (Explicit)** | **Windows & macOS** | `codex_bridge.py send --exec` | No (Headless) | **Yes** | Separate CLI thread | None |
 

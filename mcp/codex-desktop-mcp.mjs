@@ -11,15 +11,37 @@ import {
   NativeRelayError,
   PLATFORM_LABEL,
   codexHome,
+  createStandaloneDesktopThread,
   readRelayConfig,
   relayConfigPath,
   relaySocketPath,
+  resolveCodexBin,
   resolveCodexDesktopNodeBin,
   threadUrl,
 } from "./native-relay-core.mjs";
 
-const VERSION = "1.4.0";
+const VERSION = "1.5.0";
 const DESKTOP_EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"];
+const SANDBOX_MODES = ["read-only", "workspace-write", "danger-full-access"];
+
+function ensureDirectory(dirPath, { createDir = false } = {}) {
+  if (typeof dirPath !== "string" || !path.isAbsolute(dirPath)) {
+    throw new NativeRelayError(`项目路径必须是绝对路径：${dirPath}`, "INVALID_CWD");
+  }
+  let dirCreated = false;
+  if (!fs.existsSync(dirPath)) {
+    if (!createDir) {
+      throw new NativeRelayError(`项目目录不存在：${dirPath}（如需自动新建目录，请传入 createDir: true）`, "INVALID_CWD");
+    }
+    fs.mkdirSync(dirPath, { recursive: true });
+    dirCreated = true;
+  }
+  const resolved = fs.realpathSync(dirPath);
+  if (!fs.statSync(resolved).isDirectory()) {
+    throw new NativeRelayError(`项目路径不是有效目录：${resolved}`, "INVALID_CWD");
+  }
+  return { path: resolved, dirCreated };
+}
 
 function canonicalDirectory(dirPath) {
   if (typeof dirPath !== "string" || !path.isAbsolute(dirPath)) {
@@ -143,6 +165,7 @@ function errorResponse(err) {
 export function createCodexDesktopMcpServer({
   env = process.env,
   relay = new NativeDesktopRelayClient({ env }),
+  createStandaloneThread = (opts) => createStandaloneDesktopThread(resolveCodexBin(undefined, { env }), { ...opts, env }),
   deliveriesDir = env.CODEX_BRIDGE_DATA_DIR
     ? path.join(env.CODEX_BRIDGE_DATA_DIR, "deliveries")
     : path.join(codexHome(env), "codex-bridge-deliveries"),
@@ -279,50 +302,99 @@ export function createCodexDesktopMcpServer({
 
   register(
     "create_codex_thread",
-    "Create a new visible chat in Codex Desktop for a local saved project and send the initial prompt without stealing mouse or focus.",
+    "Create a new visible chat in Codex Desktop for any local folder (automatically creating the folder, trusting it, and registering the project when needed) and send the initial prompt without stealing mouse or focus.",
     {
       requestId: z.string().uuid().describe("Unique UUID v4 per logical handoff to prevent duplicate creation."),
-      cwd: z.string().min(1).describe("Absolute path of the local project already saved in Codex Desktop."),
+      cwd: z.string().min(1).describe("Absolute path of the local folder. Created automatically when createDir is true."),
       prompt: z.string().min(1).max(60000).describe("Initial handoff prompt text."),
       title: z.string().min(1).max(200).optional().describe("Optional chat title."),
+      projectName: z.string().min(1).max(200).optional().describe("Optional display name when registering a brand-new folder as a Codex project."),
+      createDir: z.boolean().optional().describe("Automatically create the directory on disk if it does not exist yet (default true)."),
+      trustFolder: z.boolean().optional().describe("Mark a newly registered folder as trusted in Codex config.toml to avoid Trust folder prompts (default true)."),
+      sandbox: z.enum(SANDBOX_MODES).optional().describe("Sandbox mode for newly bootstrapped threads (default workspace-write)."),
       model: z.string().min(1).optional().describe("Optional Codex model override."),
       thinking: z.enum(DESKTOP_EFFORTS).optional().describe("Optional reasoning effort override."),
     },
     false,
-    async ({ requestId, cwd, prompt, title, model, thinking }) => {
-      const canonical = canonicalDirectory(cwd);
+    async ({
+      requestId,
+      cwd,
+      prompt,
+      title,
+      projectName,
+      createDir = true,
+      trustFolder = true,
+      sandbox = "workspace-write",
+      model,
+      thinking,
+    }) => {
+      const { path: canonical, dirCreated } = ensureDirectory(cwd, { createDir });
       const projResp = await relay.requestDesktop("list_projects", {});
       const matches = (projResp?.result?.projects ?? []).filter(
         (item) => item?.projectKind === "local" && item?.hostId === "local" && sameDirectory(item.path, canonical),
       );
-      if (matches.length !== 1) {
-        throw new NativeRelayError(
-          `未在 Codex 桌面端已保存项目中找到唯一匹配的目录：${canonical}。请先在 Codex 桌面端打开该项目。`,
-          "PROJECT_NOT_FOUND",
+
+      if (matches.length === 1) {
+        const project = matches[0];
+        const createArgs = {
+          prompt,
+          target: { type: "project", projectId: project.projectId, environment: { type: "local" } },
+          ...(title ? { title } : {}),
+          ...(model ? { model } : {}),
+          ...(thinking ? { thinking } : {}),
+        };
+
+        return deliveries.dispatch(
+          { requestId, operation: "create_thread", cwd: canonical, projectId: project.projectId, dirCreated },
+          async () => {
+            const response = await relay.requestDesktop("create_thread", createArgs);
+            const createdId = response?.result?.threadId ?? null;
+            return {
+              threadId: createdId,
+              projectId: project.projectId,
+              cwd: canonical,
+              dirCreated,
+              projectCreated: false,
+              mode: "desktop-project",
+              chatUrl: createdId ? threadUrl(createdId) : null,
+              raw: response?.result ?? null,
+            };
+          },
         );
       }
-      const project = matches[0];
-      const createArgs = {
-        prompt,
-        target: { type: "project", projectId: project.projectId, environment: { type: "local" } },
-        ...(title ? { title } : {}),
-        ...(model ? { model } : {}),
-        ...(thinking ? { thinking } : {}),
-      };
 
-      const record = await deliveries.dispatch(
-        { requestId, operation: "create_thread", cwd: canonical, projectId: project.projectId },
+      // 全新文件夹或尚未在 Codex 桌面端保存的项目：通过官方 app-server 自动信任、注册项目并新建显式聊天，再经原生中继唤醒执行
+      return deliveries.dispatch(
+        { requestId, operation: "create_thread", cwd: canonical, dirCreated },
         async () => {
-          const response = await relay.requestDesktop("create_thread", createArgs);
-          const createdId = response?.result?.threadId ?? null;
+          const created = await createStandaloneThread({
+            cwd: canonical,
+            title,
+            projectName,
+            sandbox,
+            trustFolder,
+            model,
+          });
+          const sendArgs = {
+            threadId: created.threadId,
+            prompt,
+            ...(model ? { model } : {}),
+            ...(thinking ? { thinking } : {}),
+          };
+          const dispatchResp = await relay.requestDesktop("send_message_to_thread", sendArgs);
           return {
-            threadId: createdId,
-            chatUrl: createdId ? threadUrl(createdId) : null,
-            raw: response?.result ?? null,
+            threadId: created.threadId,
+            projectId: created.projectId,
+            cwd: canonical,
+            dirCreated,
+            projectCreated: created.projectCreated,
+            trusted: created.trusted,
+            mode: "standalone-folder",
+            chatUrl: threadUrl(created.threadId),
+            raw: dispatchResp?.result ?? null,
           };
         },
       );
-      return record;
     },
   );
 

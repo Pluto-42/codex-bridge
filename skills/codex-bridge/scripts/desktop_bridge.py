@@ -7,6 +7,7 @@ import pathlib
 import queue
 import re
 import shutil
+import socket
 import subprocess
 import threading
 import time
@@ -20,10 +21,145 @@ COMPOSER_NAMES = {"Do anything", "Work with Codex", "Ask anything"}
 DESKTOP_INPUT_LIMIT = 128 * 1024
 QUEUE_INLINE_CHAR_LIMIT = 6000
 QUEUE_INLINE_BYTE_LIMIT = 12000
+RELAY_PROTOCOL_VERSION = 1
+RELAY_MAX_REQUEST_FRAME_BYTES = 128 * 1024
+RELAY_MAX_RESPONSE_FRAME_BYTES = 8 * 1024 * 1024
+RELAY_INLINE_BYTE_LIMIT = 96 * 1024
+RELAY_SOCKET_NAME = "codex-bridge-relay.sock"
+WINDOWS_RELAY_SOCKET = r"\\.\pipe\LOCAL\codex-bridge-relay"
 UUID_PATTERN = re.compile(
     r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b",
     re.IGNORECASE,
 )
+
+
+def codex_home() -> pathlib.Path:
+    raw = os.environ.get("CODEX_HOME")
+    if raw:
+        return pathlib.Path(raw).expanduser()
+    return pathlib.Path.home() / ".codex"
+
+
+def relay_socket_path() -> str:
+    override = os.environ.get("CODEX_BRIDGE_RELAY_SOCKET")
+    if override:
+        return override
+    if os.name == "nt":
+        return WINDOWS_RELAY_SOCKET
+    return str(codex_home() / RELAY_SOCKET_NAME)
+
+
+class RelayDispatchError(RuntimeError):
+    def __init__(self, message: str, code: str = "RELAY_FAILED", definitely_unsent: bool = False) -> None:
+        super().__init__(message)
+        self.code = code
+        self.definitely_unsent = definitely_unsent
+
+
+def relay_request(
+    operation: str,
+    arguments: dict | None = None,
+    timeout: float = 30.0,
+    socket_path: str | None = None,
+) -> dict:
+    target = socket_path or relay_socket_path()
+    frame = (
+        json.dumps(
+            {"v": RELAY_PROTOCOL_VERSION, "operation": operation, "arguments": arguments or {}},
+            ensure_ascii=False,
+        )
+        + "\n"
+    ).encode("utf-8")
+    if len(frame) > RELAY_MAX_REQUEST_FRAME_BYTES:
+        raise RelayDispatchError("消息超过 Codex 原生中继帧大小上限", "RELAY_MESSAGE_TOO_LARGE", definitely_unsent=True)
+
+    dispatched = False
+    raw_line = b""
+    if os.name == "nt":
+        try:
+            with open(target, "r+b", buffering=0) as pipe:
+                pipe.write(frame)
+                dispatched = True
+                chunks: list[bytes] = []
+                total = 0
+                while True:
+                    chunk = pipe.read(65536)
+                    if not chunk:
+                        break
+                    chunks.append(chunk)
+                    total += len(chunk)
+                    if total > RELAY_MAX_RESPONSE_FRAME_BYTES:
+                        raise RelayDispatchError("Codex 原生中继响应超过大小上限", "RESPONSE_TOO_LARGE", definitely_unsent=False)
+                    if b"\n" in chunk:
+                        break
+                raw_line = b"".join(chunks).split(b"\n", 1)[0]
+        except OSError as error:
+            raise RelayDispatchError(
+                f"无法连接 Codex 原生中继 {target}：{error}",
+                "RELAY_DELIVERY_UNCONFIRMED" if dispatched else "RELAY_UNREACHABLE",
+                definitely_unsent=not dispatched,
+            ) from error
+    else:
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        sock.settimeout(timeout)
+        try:
+            sock.connect(target)
+            sock.sendall(frame)
+            dispatched = True
+            chunks = []
+            total = 0
+            while True:
+                chunk = sock.recv(65536)
+                if not chunk:
+                    break
+                chunks.append(chunk)
+                total += len(chunk)
+                if total > RELAY_MAX_RESPONSE_FRAME_BYTES:
+                    raise RelayDispatchError("Codex 原生中继响应超过大小上限", "RESPONSE_TOO_LARGE", definitely_unsent=False)
+                if b"\n" in chunk:
+                    break
+            raw_line = b"".join(chunks).split(b"\n", 1)[0]
+        except TimeoutError as error:
+            raise RelayDispatchError(
+                f"等待 Codex 原生中继响应超时（{timeout}s）：{target}",
+                "RELAY_TIMEOUT" if dispatched else "RELAY_UNREACHABLE",
+                definitely_unsent=not dispatched,
+            ) from error
+        except OSError as error:
+            raise RelayDispatchError(
+                f"无法连接 Codex 原生中继 {target}：{error}",
+                "RELAY_DELIVERY_UNCONFIRMED" if dispatched else "RELAY_UNREACHABLE",
+                definitely_unsent=not dispatched,
+            ) from error
+        finally:
+            sock.close()
+
+    if not raw_line:
+        raise RelayDispatchError(
+            f"Codex 原生中继连接提前关闭：{target}",
+            "RELAY_DELIVERY_UNCONFIRMED" if dispatched else "RELAY_UNREACHABLE",
+            definitely_unsent=not dispatched,
+        )
+    response = json.loads(raw_line.decode("utf-8"))
+    if response.get("ok") is True:
+        return response
+    err = response.get("error") or {}
+    raise RelayDispatchError(
+        err.get("message") or "Codex 原生中继执行失败",
+        code=err.get("code") or "NATIVE_DISPATCH_FAILED",
+        definitely_unsent=(err.get("sent") is False),
+    )
+
+
+def is_native_relay_available(timeout: float = 3.0, socket_path: str | None = None) -> bool:
+    target = socket_path or relay_socket_path()
+    if os.name != "nt" and not os.path.exists(target):
+        return False
+    try:
+        response = relay_request("ping", {}, timeout=timeout, socket_path=target)
+        return response.get("ok") is True
+    except Exception:
+        return False
 
 
 def thread_url(thread_id: str) -> str:
@@ -184,7 +320,7 @@ class HistoryClient:
         threading.Thread(target=self.read_messages, daemon=True).start()
         try:
             self.call("initialize", {
-                "clientInfo": {"name": "codex-bridge", "title": "Codex Bridge", "version": "1.4.0"},
+                "clientInfo": {"name": "codex-bridge", "title": "Codex Bridge", "version": "1.5.0"},
                 "capabilities": {"experimentalApi": True},
             })
             self.write({"method": "initialized"})
@@ -267,6 +403,117 @@ class HistoryClient:
         if cursor:
             params["cursor"] = cursor
         return self.call("thread/turns/list", params)
+
+    def trust_project(self, cwd: pathlib.Path) -> dict:
+        canonical = normalize_path(cwd)
+        key_path = f"projects.{json.dumps(str(canonical))}.trust_level"
+        return self.call(
+            "config/value/write",
+            {
+                "keyPath": key_path,
+                "value": "trusted",
+                "mergeStrategy": "upsert",
+            },
+        )
+
+    def project_list(self, limit: int = 200) -> list[dict]:
+        result = self.call("project/list", {"limit": limit})
+        return result.get("data") or result.get("projects") or []
+
+    def project_create(self, name: str, root_path: pathlib.Path) -> dict:
+        return self.call(
+            "project/create",
+            {
+                "idempotencyKey": str(uuid.uuid4()),
+                "name": name,
+                "roots": [{"path": str(normalize_path(root_path))}],
+            },
+        )
+
+    def thread_start(
+        self,
+        cwd: pathlib.Path,
+        project_id: str | None = None,
+        sandbox: str = "workspace-write",
+        approval_policy: str = "never",
+    ) -> dict:
+        params = {
+            "cwd": str(normalize_path(cwd)),
+            "approvalPolicy": approval_policy,
+            "sandbox": sandbox,
+        }
+        if project_id:
+            params["projectId"] = project_id
+        return self.call("thread/start", params)
+
+    def thread_set_name(self, thread_id: str, name: str) -> dict:
+        return self.call("thread/name/set", {"threadId": thread_id, "name": name})
+
+    def thread_unsubscribe(self, thread_id: str) -> dict:
+        return self.call("thread/unsubscribe", {"threadId": thread_id})
+
+
+def create_desktop_thread_via_app_server(
+    codex_bin: pathlib.Path,
+    cwd: pathlib.Path,
+    title: str | None = None,
+    project_name: str | None = None,
+    sandbox: str = "workspace-write",
+    trust_folder: bool = True,
+) -> dict:
+    canonical = normalize_path(cwd)
+    trusted = False
+    project_id = None
+    project_created = False
+    # 独立短生命周期 app-server 创建线程后立刻退出，确保释放写入锁供桌面端接管
+    with HistoryClient(codex_bin, canonical) as client:
+        if trust_folder:
+            client.trust_project(canonical)
+            trusted = True
+        try:
+            projects = client.project_list(limit=200)
+            matched = next(
+                (
+                    item
+                    for item in projects
+                    if any(
+                        isinstance(root, dict)
+                        and isinstance(root.get("path"), str)
+                        and same_path(root["path"], canonical)
+                        for root in (item.get("roots") or [])
+                    )
+                ),
+                None,
+            )
+            if matched and matched.get("id"):
+                project_id = matched["id"]
+            else:
+                created = client.project_create(project_name or canonical.name, canonical)
+                project_id = (created.get("project") or {}).get("id")
+                project_created = bool(project_id)
+        except Exception:
+            project_id = None
+
+        started = client.thread_start(
+            cwd=canonical,
+            project_id=project_id,
+            sandbox=sandbox,
+            approval_policy="never",
+        )
+        thread_id = (started.get("thread") or {}).get("id")
+        if not thread_id:
+            raise RuntimeError("codex app-server 未返回新建线程 ID")
+        if title:
+            client.thread_set_name(thread_id, title)
+        with contextlib.suppress(Exception):
+            client.thread_unsubscribe(thread_id)
+    return {
+        "thread_id": thread_id,
+        "project_id": project_id,
+        "project_created": project_created,
+        "trusted": trusted,
+        "cwd": str(canonical),
+    }
 
 
 def _format_epoch_iso(epoch: int | float | None) -> str | None:
@@ -410,6 +657,17 @@ def build_desktop_message(
             return compact, True
         return full_message, False
 
+    if transport == "relay":
+        if len(full_message.encode("utf-8")) > RELAY_INLINE_BYTE_LIMIT:
+            compact = (
+                header
+                + f"本轮交接正文较长（{len(raw_message)} 字节，SHA-256: {request_hash[:12]}），"
+                + "已完整无损写入上述 UTF-8 文件。请先完整读取上述原文文件，再严格按其中的全部要求处理并回复。"
+                + scope
+            )
+            return compact, True
+        return full_message, False
+
     if len(full_message.encode("utf-8")) > DESKTOP_INPUT_LIMIT:
         compact = header + "请先完整读取上述 UTF-8 原文文件，再处理其中的请求。" + scope
         return compact, True
@@ -420,11 +678,11 @@ def format_available_threads_hint(threads: list[dict], cwd: pathlib.Path) -> str
     if not threads:
         return (
             f"当前项目（{cwd}）在 Codex 桌面端中还没有已存在的可见聊天。\n"
-            f"请先在 Codex 桌面端打开目录 {cwd} 并新建一个聊天（选好模型与权限），"
-            "然后运行 `codex_bridge.py threads --cwd <项目目录>` 获取 UUID 并传入 `--thread-id`。"
+            f"可传入 `--new-chat`（或 `--create-dir`）直接创建新的桌面可见聊天，或在 Codex 桌面端启用 codex-bridge-relay 后自动创建；\n"
+            f"也可先在 Codex 桌面端打开目录 {cwd} 并新建聊天，再运行 `codex_bridge.py threads --cwd <项目目录>` 获取 UUID 并传入 `--thread-id`。"
         )
     lines = [
-        f"原生队列模式（codex queue）需要指定已有桌面聊天的 --thread-id。当前项目（{cwd}）已发现以下可见聊天："
+        f"原生队列模式（codex queue）需要指定已有桌面聊天的 --thread-id，或传入 --new-chat 创建新聊天。当前项目（{cwd}）已发现以下可见聊天："
     ]
     for item in threads[:8]:
         tid = item["id"]
@@ -433,7 +691,7 @@ def format_available_threads_hint(threads: list[dict], cwd: pathlib.Path) -> str
         effort = item.get("reasoningEffort")
         model_desc = f"{model} ({effort})" if effort else model
         lines.append(f"  - {name} | --thread-id {tid} | 模型: {model_desc} | {thread_url(tid)}")
-    lines.append("请选择一个聊天并传入 `--thread-id <UUID>`（复用同一 `--session-dir` 后无需重复传入）。")
+    lines.append("请选择一个聊天并传入 `--thread-id <UUID>`（复用同一 `--session-dir` 后无需重复传入），或传入 `--new-chat` 新建可见聊天。")
     return "\n".join(lines)
 
 
@@ -443,32 +701,82 @@ def resolve_desktop_transport(
     requested_transport: str,
     history: HistoryClient,
     cwd: pathlib.Path,
+    allow_create: bool = False,
 ) -> str:
+    relay_ok = is_native_relay_available()
     queue_ok = supports_queue(codex_bin)
+
+    if requested_transport == "relay":
+        if not relay_ok:
+            raise RuntimeError(
+                f"未检测到运行中的 Codex 原生中继（{relay_socket_path()}），请确认 Codex 桌面端已启动并加载 codex-bridge-relay"
+            )
+        return "relay"
+
     if requested_transport == "queue":
         if not queue_ok:
             raise RuntimeError(f"当前 Codex CLI（{codex_bin}）不支持 `codex queue` 命令，请升级 Codex 桌面端")
-        if not selected_id:
+        if not selected_id and not allow_create:
             raise ValueError(format_available_threads_hint(history.recent_threads(), cwd))
         return "queue"
 
     if requested_transport == "ui":
         return "ui"
 
-    # auto: 已有聊天在 Windows/macOS 上均优先走零依赖的官方 codex queue
+    # auto: 已有聊天优先走零依赖官方 codex queue，其次走原生中继
     if selected_id:
         if queue_ok:
             return "queue"
+        if relay_ok:
+            return "relay"
         if os.name != "nt" and find_agent_desktop():
             return "ui"
         raise RuntimeError(
-            f"当前 Codex CLI（{codex_bin}）不支持 `codex queue`，且未找到可用的 agent-desktop"
+            f"当前 Codex CLI（{codex_bin}）不支持 `codex queue`，原生中继不可用，且未找到可用的 agent-desktop"
         )
 
-    # 未指定 --thread-id 时：macOS 若装有 agent-desktop 可沿用 UI 自动新建聊天；其余情况提示选择已有聊天
+    # 未指定 --thread-id（新建可见聊天）：优先通过原生中继无干扰创建并立即激活
+    if relay_ok:
+        return "relay"
+    if allow_create and queue_ok:
+        return "queue"
     if os.name != "nt" and find_agent_desktop():
         return "ui"
     raise ValueError(format_available_threads_hint(history.recent_threads(), cwd))
+
+
+def submit_relay_message(
+    cwd: pathlib.Path,
+    thread_id: str,
+    message: str,
+    state: dict,
+    pending: dict,
+    save_state,
+    open_chat: bool = False,
+) -> None:
+    pending["transport"] = "relay"
+    pending["dispatched_at"] = datetime.datetime.now().astimezone().isoformat()
+    state["pending"] = pending
+    state["cwd"] = str(cwd)
+    state["backend"] = "desktop"
+    state["codex_thread_id"] = thread_id
+    save_state()
+
+    try:
+        relay_request(
+            "send_message_to_thread",
+            {"threadId": thread_id, "prompt": message},
+            timeout=30.0,
+        )
+    except RelayDispatchError as error:
+        if error.definitely_unsent:
+            state.pop("pending", None)
+            save_state()
+        raise
+
+    if open_chat:
+        with contextlib.suppress(Exception):
+            open_desktop(thread_url(thread_id))
 
 
 def submit_queue_message(
@@ -575,6 +883,11 @@ def send_desktop(args, codex_bin, cwd, session_dir, state, request_file, respons
     requested_transport = getattr(args, "transport", "auto") or "auto"
     no_wait = bool(getattr(args, "no_wait", False))
     open_chat = bool(getattr(args, "open", False))
+    allow_create = bool(
+        getattr(args, "new_chat", False)
+        or getattr(args, "create_dir", False)
+        or getattr(args, "title", None)
+    )
 
     with HistoryClient(codex_bin, cwd) as history:
         if pending:
@@ -583,14 +896,33 @@ def send_desktop(args, codex_bin, cwd, session_dir, state, request_file, respons
             transport = pending.get("transport", "queue")
             referenced_only = bool(pending.get("referenced_only", False))
             queue_id = pending.get("queue_id")
+            project_id = pending.get("project_id")
+            thread_created = bool(pending.get("thread_created", False))
         else:
-            transport = resolve_desktop_transport(codex_bin, selected_id, requested_transport, history, cwd)
+            transport = resolve_desktop_transport(
+                codex_bin, selected_id, requested_transport, history, cwd, allow_create=allow_create,
+            )
             chat_name = None
             is_existing_chat = bool(selected_id)
+            project_id = None
+            thread_created = False
             if selected_id:
                 thread = history.thread(selected_id)
                 validate_thread(thread, cwd)
                 chat_name = thread.get("name")
+                url = thread_url(selected_id)
+            elif transport in ("relay", "queue"):
+                created_meta = create_desktop_thread_via_app_server(
+                    codex_bin,
+                    cwd,
+                    title=getattr(args, "title", None),
+                    project_name=getattr(args, "project_name", None),
+                    sandbox=args.sandbox,
+                    trust_folder=not bool(getattr(args, "no_trust", False)),
+                )
+                selected_id = created_meta["thread_id"]
+                project_id = created_meta["project_id"]
+                thread_created = True
                 url = thread_url(selected_id)
             else:
                 url = "codex://threads/new?" + urllib.parse.urlencode({"path": str(cwd)})
@@ -599,8 +931,10 @@ def send_desktop(args, codex_bin, cwd, session_dir, state, request_file, respons
                 "request_sha256": request_hash,
                 "marker": uuid.uuid4().hex,
                 "transport": transport,
+                "project_id": project_id,
+                "thread_created": thread_created,
             }
-            if selected_id:
+            if selected_id and is_existing_chat:
                 recent = history.turns(selected_id, 1)["data"]
                 pending["previous_turn_id"] = recent[0]["id"] if recent else None
             message, referenced_only = build_desktop_message(
@@ -608,7 +942,11 @@ def send_desktop(args, codex_bin, cwd, session_dir, state, request_file, respons
             )
             pending["referenced_only"] = referenced_only
             queue_id = None
-            if transport == "queue":
+            if transport == "relay":
+                submit_relay_message(
+                    cwd, selected_id, message, state, pending, save_state, open_chat=open_chat,
+                )
+            elif transport == "queue":
                 queue_id = submit_queue_message(
                     codex_bin, cwd, selected_id, message, state, pending, save_state, open_chat=open_chat,
                 )
@@ -639,6 +977,8 @@ def send_desktop(args, codex_bin, cwd, session_dir, state, request_file, respons
                             "turn_id": turn["id"],
                             "transport": transport,
                             "queue_id": queue_id,
+                            "project_id": project_id,
+                            "thread_created": thread_created,
                             "referenced_only": referenced_only,
                         }
             return {
@@ -647,6 +987,8 @@ def send_desktop(args, codex_bin, cwd, session_dir, state, request_file, respons
                 "turn_id": None,
                 "transport": transport,
                 "queue_id": queue_id,
+                "project_id": project_id,
+                "thread_created": thread_created,
                 "marker": pending["marker"],
                 "referenced_only": referenced_only,
             }
@@ -671,6 +1013,8 @@ def send_desktop(args, codex_bin, cwd, session_dir, state, request_file, respons
                             "turn_id": turn["id"],
                             "transport": transport,
                             "queue_id": queue_id,
+                            "project_id": project_id,
+                            "thread_created": thread_created,
                             "referenced_only": referenced_only,
                         }
                 # 读取进程无法判断桌面端是否仍在运行，暂时读到 interrupted 时继续等待。

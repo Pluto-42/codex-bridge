@@ -5,6 +5,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
+import { parse as parseToml, stringify as stringifyToml } from "smol-toml";
 
 const execFileAsync = promisify(execFile);
 
@@ -825,7 +826,7 @@ export class NativeDesktopRelayClient {
   }
 }
 
-export async function bootstrapRelayThread(codexBin, { cwd = homeDir(), env = process.env, name = "Codex Bridge Relay (internal executor, do not open)" } = {}) {
+async function withAppServerSession(codexBin, { cwd = homeDir(), env = process.env, clientName = "codex-bridge", clientVersion = "1.5.0" } = {}, fn) {
   const proc = spawn(codexBin, ["app-server", "--listen", "stdio://"], {
     cwd,
     env,
@@ -855,7 +856,7 @@ export async function bootstrapRelayThread(codexBin, { cwd = homeDir(), env = pr
         const entry = pending.get(msg.id);
         pending.delete(msg.id);
         globalThis.clearTimeout(entry.timer);
-        if (msg.error) entry.reject(new NativeRelayError(msg.error.message ?? "codex app-server 调用失败", "RELAY_BOOTSTRAP_FAILED"));
+        if (msg.error) entry.reject(new NativeRelayError(msg.error.message ?? "codex app-server 调用失败", "APP_SERVER_CALL_FAILED"));
         else entry.resolve(msg.result);
       }
     }
@@ -865,7 +866,7 @@ export async function bootstrapRelayThread(codexBin, { cwd = homeDir(), env = pr
     const id = ++nextId;
     const timer = globalThis.setTimeout(() => {
       pending.delete(id);
-      reject(new NativeRelayError(`codex app-server ${method} 超时`, "RELAY_BOOTSTRAP_FAILED"));
+      reject(new NativeRelayError(`codex app-server ${method} 超时`, "APP_SERVER_TIMEOUT"));
     }, 20000);
     pending.set(id, { resolve, reject, timer });
     proc.stdin.write(`${JSON.stringify({ id, method, params })}\n`);
@@ -873,22 +874,11 @@ export async function bootstrapRelayThread(codexBin, { cwd = homeDir(), env = pr
 
   try {
     await call("initialize", {
-      clientInfo: { name: "codex-bridge-setup", title: "Codex Bridge Setup", version: "1.4.0" },
+      clientInfo: { name: clientName, title: "Codex Bridge", version: clientVersion },
       capabilities: { experimentalApi: true },
     });
     proc.stdin.write(`${JSON.stringify({ method: "initialized" })}\n`);
-    const started = await call("thread/start", { cwd, approvalPolicy: "never", sandbox: "read-only" });
-    const threadId = started?.thread?.id;
-    if (!threadId) throw new NativeRelayError("codex app-server 未返回线程 ID", "RELAY_BOOTSTRAP_FAILED");
-    try {
-      await call("thread/name/set", { threadId, name });
-    } catch {}
-    const configFile = writeRelayConfig({
-      ...readRelayConfig(env),
-      relayThreadId: threadId,
-      createdAt: new Date().toISOString(),
-    }, env);
-    return { threadId, configPath: configFile };
+    return await fn(call);
   } finally {
     proc.stdin.end();
     await new Promise((resolve) => {
@@ -902,4 +892,136 @@ export async function bootstrapRelayThread(codexBin, { cwd = homeDir(), env = pr
       });
     });
   }
+}
+
+export function ensureProjectTrustedInConfig(projectPath, { env = process.env } = {}) {
+  const canonical = fs.realpathSync(projectPath);
+  const configPath = path.join(codexHome(env), "config.toml");
+  fs.mkdirSync(path.dirname(configPath), { recursive: true });
+
+  const original = fs.existsSync(configPath) ? fs.readFileSync(configPath, "utf8") : "";
+  const parsed = original.trim() ? parseToml(original) : {};
+  parsed.projects ??= {};
+  const existing = parsed.projects[canonical];
+  if (existing && typeof existing === "object" && existing.trust_level === "trusted") {
+    return { configPath, updated: false, projectPath: canonical };
+  }
+
+  parsed.projects[canonical] = { ...(existing && typeof existing === "object" ? existing : {}), trust_level: "trusted" };
+  const updatedText = `${stringifyToml(parsed).trimEnd()}\n`;
+  const verified = parseToml(updatedText);
+  if (verified?.projects?.[canonical]?.trust_level !== "trusted") {
+    throw new NativeRelayError(`写入受信任项目配置校验失败：${canonical}`, "CONFIG_WRITE_FAILED");
+  }
+
+  const backupPath = fs.existsSync(configPath) ? `${configPath}.backup-${randomUUID().slice(0, 8)}` : null;
+  if (backupPath) fs.copyFileSync(configPath, backupPath);
+  const tempPath = `${configPath}.tmp-${process.pid}-${randomBytes(4).toString("hex")}`;
+  try {
+    fs.writeFileSync(tempPath, updatedText, { encoding: "utf8", mode: 0o600, flag: "wx" });
+    fs.renameSync(tempPath, configPath);
+  } catch (err) {
+    if (fs.existsSync(tempPath)) fs.rmSync(tempPath, { force: true });
+    if (backupPath && fs.existsSync(backupPath)) fs.copyFileSync(backupPath, configPath);
+    throw err;
+  } finally {
+    if (backupPath && fs.existsSync(backupPath)) fs.rmSync(backupPath, { force: true });
+  }
+  return { configPath, updated: true, projectPath: canonical };
+}
+
+function sameNormalizedPath(left, right) {
+  try {
+    const a = fs.realpathSync(left);
+    const b = fs.realpathSync(right);
+    if (IS_WINDOWS) return a.toLowerCase() === b.toLowerCase();
+    return path.relative(a, b) === "";
+  } catch {
+    return false;
+  }
+}
+
+export async function createStandaloneDesktopThread(
+  codexBin,
+  {
+    cwd,
+    title,
+    projectName,
+    sandbox = "workspace-write",
+    approvalPolicy = "never",
+    model,
+    trustFolder = true,
+    env = process.env,
+  },
+) {
+  const canonical = fs.realpathSync(cwd);
+  let trusted = false;
+  if (trustFolder) {
+    ensureProjectTrustedInConfig(canonical, { env });
+    trusted = true;
+  }
+
+  return withAppServerSession(codexBin, { cwd: canonical, env, clientName: "codex-bridge-create", clientVersion: "1.5.0" }, async (call) => {
+    let projectId = null;
+    let projectCreated = false;
+    try {
+      const listed = await call("project/list", { limit: 200 });
+      const projects = listed?.data ?? listed?.projects ?? [];
+      const matched = projects.find((item) =>
+        Array.isArray(item?.roots) && item.roots.some((root) => typeof root?.path === "string" && sameNormalizedPath(root.path, canonical)),
+      );
+      if (matched?.id) {
+        projectId = matched.id;
+      } else {
+        const created = await call("project/create", {
+          idempotencyKey: randomUUID(),
+          name: projectName || path.basename(canonical),
+          roots: [{ path: canonical }],
+        });
+        projectId = created?.project?.id ?? null;
+        projectCreated = Boolean(projectId);
+      }
+    } catch {
+      projectId = null;
+    }
+
+    const started = await call("thread/start", {
+      cwd: canonical,
+      ...(projectId ? { projectId } : {}),
+      approvalPolicy,
+      sandbox,
+      ...(model ? { model } : {}),
+    });
+    const threadId = started?.thread?.id;
+    if (!threadId) {
+      throw new NativeRelayError("codex app-server 未返回新建线程 ID", "THREAD_CREATE_FAILED");
+    }
+    if (title) {
+      await call("thread/name/set", { threadId, name: title });
+    }
+    try {
+      await call("thread/unsubscribe", { threadId });
+    } catch {}
+    return { threadId, projectId, cwd: canonical, projectCreated, trusted };
+  });
+}
+
+export async function bootstrapRelayThread(codexBin, { cwd = homeDir(), env = process.env, name = "Codex Bridge Relay (internal executor, do not open)" } = {}) {
+  return withAppServerSession(codexBin, { cwd, env, clientName: "codex-bridge-setup", clientVersion: "1.5.0" }, async (call) => {
+    const started = await call("thread/start", { cwd, approvalPolicy: "never", sandbox: "read-only" });
+    const threadId = started?.thread?.id;
+    if (!threadId) throw new NativeRelayError("codex app-server 未返回线程 ID", "RELAY_BOOTSTRAP_FAILED");
+    try {
+      await call("thread/name/set", { threadId, name });
+    } catch {}
+    try {
+      await call("thread/unsubscribe", { threadId });
+    } catch {}
+    const configFile = writeRelayConfig({
+      ...readRelayConfig(env),
+      relayThreadId: threadId,
+      createdAt: new Date().toISOString(),
+    }, env);
+    return { threadId, configPath: configFile };
+  });
 }

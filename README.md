@@ -13,7 +13,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-1.4.0-4F46E5?style=flat-square" alt="Version 1.4.0" />
+  <img src="https://img.shields.io/badge/version-1.5.0-4F46E5?style=flat-square" alt="Version 1.5.0" />
   <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS-0EA5E9?style=flat-square" alt="Windows | macOS" />
   <img src="https://img.shields.io/badge/host-Google%20Antigravity-6366F1?style=flat-square" alt="Google Antigravity" />
   <img src="https://img.shields.io/badge/target-OpenAI%20Codex-10B981?style=flat-square" alt="OpenAI Codex" />
@@ -26,11 +26,14 @@
 
 **Codex Bridge** 是面向 **Google Antigravity** 的开源插件与技能（`/codex-bridge`），融合**插件内置原生中继 MCP** 与**零配置官方 `codex queue` + `codex app-server` 原生队列**双引擎，让 **Gemini（Antigravity）** 与本机已登录的 **OpenAI Codex 桌面端 / CLI** 在同一个可见聊天中无损协作。
 
-### v1.4.0 核心亮点
+### v1.5.0 核心亮点
 
+- **自主新建目录与零干扰打开新可见聊天**：
+  - Gemini 可直接针对**本地尚不存在的目录**或**从未在 Codex 桌面端打开过的文件夹**创建目录、自动写入受信任项目配置（免去手动点击 `Trust folder`）、向 Codex 桌面端注册项目并立即启动新的可见聊天，全程无抢占鼠标与窗口焦点。
+  - 通道 1A（`create_codex_thread` 支持 `createDir`、`trustFolder`、`projectName`、`sandbox`）与通道 1B（`codex_bridge.py send --create-dir --new-chat --title ...`）双通道同步支持。
 - **双原生引擎，全程零抢占鼠标与窗口焦点**：
-  - **插件内置 MCP（`codex-bridge_codex-desktop` + `codex-bridge-relay`）**：直接通信 Codex 桌面端原生工具管道（`CODEX_APP_TOOLS_PIPE_PATH`），支持在后台**直接新建桌面可见聊天**（`create_codex_thread`）、续发已有聊天、按需覆盖 `model`/`thinking` 并持久化 `requestId` 去重回执，单插件自包含，无需外部全局 MCP 包，也不要求 Claude Desktop 账号。
-  - **零配置原生桌面队列（`codex_bridge.py` + `codex queue` + `app-server`）**：克隆即可在 Windows 与 macOS 开箱即用，**无需 Node.js、无需 MCP 初始化、无需 Claude Desktop、无需系统辅助功能权限**，同样零抢占鼠标与焦点。
+  - **插件内置 MCP（`codex-bridge_codex-desktop` + `codex-bridge-relay`）**：直接通信 Codex 桌面端原生工具管道（`CODEX_APP_TOOLS_PIPE_PATH`），支持**新建目录并启动新桌面可见聊天**（`create_codex_thread`）、续发已有聊天、按需覆盖 `model`/`thinking` 并持久化 `requestId` 去重回执，单插件自包含，无需外部全局 MCP 包，也不要求 Claude Desktop 账号。
+  - **Python 命令行桥接（`codex_bridge.py` + `app-server` + `relay` / `queue`）**：支持自动检测原生中继与官方 `codex queue`，在无 Node/MCP 环境下同样零依赖开箱即用，无需系统辅助功能权限。
 - **人机同频的可见聊天**：Gemini 发出的交接直接进入 Codex 桌面端对应项目的真实聊天窗口，你可以在界面中实时观看文件改动、命令输出与思考过程，随时亲自插话补充，三方共享同一条上下文。
 - **聊天一键发现与长任务异步投递**：`codex_bridge.py threads --cwd` 一键列出当前项目所有可见桌面聊天（含 `thread_id`、`chat_url`、模型与推理强度）；`send --no-wait` 支持长耗时实验任务即投即返，后续随时通过 `history` 或重跑 `send` 收口回复。
 - **无损 UTF-8 交接与超长文本保护**：原文逐字保存至 `.codex-bridge/<topic>/turn-NNN-request.md` 并记录 SHA-256；队列模式下超长正文（约 6000 字符以上）自动切换为原文文件路径引用，绕过 Windows 命令行长度限制。
@@ -87,8 +90,8 @@ sequenceDiagram
 
 | 优先级 | 适用平台 | 使用通道 | 桌面前端可见 | 零抢占鼠标与焦点 | 后台新建桌面聊天 | 额外依赖 |
 | :---: | --- | --- | :---: | :---: | :---: | --- |
-| **1A（功能完整）** | **Windows & macOS** | 插件内置 `codex-desktop` MCP + `codex-bridge-relay` | **是** | **是** | **支持** | Node.js 22.13+（一次性初始化） |
-| **1B（开箱即用）** | **Windows & macOS** | `codex_bridge.py`（官方 `codex queue` + `app-server`） | **是** | **是** | 需先在桌面建聊天 | **无（仅 Python 3.10+）** |
+| **1A（功能完整）** | **Windows & macOS** | 插件内置 `codex-desktop` MCP + `codex-bridge-relay` | **是** | **是** | **支持（含自主新建目录）** | Node.js 22.13+（一次性初始化） |
+| **1B（命令行桥接）** | **Windows & macOS** | `codex_bridge.py`（官方 `app-server` + `relay` / `codex queue`） | **是** | **是** | **支持（`--create-dir --new-chat`）** | **无（仅 Python 3.10+）** |
 | **2（可选回退）** | **仅 macOS** | `codex_bridge.py --transport ui` | **是** | 否（激活窗口） | 支持 | `agent-desktop` + 辅助功能权限 |
 | **3（显式无头）** | **Windows & macOS** | `codex_bridge.py send --exec` | 否（后台独立） | **是** | 独立后台线程 | 无 |
 
@@ -151,7 +154,16 @@ node "$HOME/.gemini/config/plugins/codex-bridge/mcp/setup-relay.mjs" --status
 # 2. 同步或检查上游 buidangminh23/codex-mcp-bridge 协议变化
 node "$HOME/.gemini/config/plugins/codex-bridge/mcp/sync-upstream.mjs" --fetch
 
-# 3. 命令行原生队列发送（长任务可加 --no-wait 立即返回 queued 回执）
+# 3. 命令行自动新建目录并打开新桌面可见聊天
+python3 "$bridge" send \
+  --cwd "/path/to/brand-new-project" \
+  --create-dir \
+  --new-chat \
+  --title "新项目初始化" \
+  --sandbox workspace-write \
+  --message-file "/path/to/handoff.md"
+
+# 4. 命令行原生队列续发已有聊天（长任务可加 --no-wait 立即返回 queued 回执）
 python3 "$bridge" send \
   --cwd "/path/to/project" \
   --session-dir "/path/to/project/.codex-bridge/feature-x" \
@@ -159,7 +171,7 @@ python3 "$bridge" send \
   --sandbox workspace-write \
   --message-file "/path/to/project/.codex-bridge/feature-x/turn-001-input.md"
 
-# 4. 读取桌面聊天新增历史（--after 传上一轮的 codex_turn_id）
+# 5. 读取桌面聊天新增历史（--after 传上一轮的 codex_turn_id）
 python3 "$bridge" history \
   --session-dir "/path/to/project/.codex-bridge/feature-x" \
   --after "<last_codex_turn_id>" \
@@ -172,7 +184,7 @@ python3 "$bridge" history \
 
 | 路径 | 用途 |
 | --- | --- |
-| `plugin.json` | Antigravity 插件清单（`v1.4.0`） |
+| `plugin.json` | Antigravity 插件清单（`v1.5.0`） |
 | `mcp_config.json` | Antigravity 自动加载的内置 MCP 声明（`${PLUGIN_ROOT}` / `${PLUGIN_DATA}`） |
 | `mcp/codex-desktop-mcp.mjs` | Antigravity 侧内置 MCP 服务器（7 个桌面聊天工具与持久化 `requestId` 回执） |
 | `mcp/native-relay-companion.mjs` | Codex 桌面端侧伴生中继 MCP（对接 `CODEX_APP_TOOLS_PIPE_PATH`） |
@@ -184,7 +196,8 @@ python3 "$bridge" history \
 | `skills/codex-bridge/SKILL.md` | Antigravity `/codex-bridge` 技能核心路由与操作指令 |
 | `skills/codex-bridge/references/handoff-protocol.md` | 双智能体无损交接信封规范 |
 | `skills/codex-bridge/scripts/codex_bridge.py` | 零配置主桥接 CLI（`check` / `threads` / `send` / `history` / `status` / `list`） |
-| `skills/codex-bridge/scripts/desktop_bridge.py` | 官方 `codex queue` + `app-server` 传输层与可选 macOS UI 回退 |
+| `skills/codex-bridge/scripts/desktop_bridge.py` | 官方 `app-server`、原生中继 Socket、`codex queue` 传输层与可选 macOS UI 回退 |
+| `skills/codex-bridge/scripts/test_desktop_bridge.py` | Python 原生中继、目录自动创建与线程初始化集成测试 |
 
 > 提示：在业务项目中使用本技能时，建议将 `.codex-bridge/` 加入项目的 `.gitignore`。
 
@@ -202,7 +215,7 @@ python3 "$bridge" history \
 <details>
 <summary><strong>2. 通道 1A（内置 MCP）与通道 1B（官方 <code>codex queue</code>）有什么区别？</strong></summary>
 
-两条通道在收发消息时都完全在后台运行，不会抢占鼠标或窗口焦点，对话都实时可见。区别在于：通道 1A 通过插件内置 MCP 原生支持**后台直接新建桌面聊天**（`create_codex_thread`）与结构化工具调用；通道 1B 零依赖开箱即用，支持 `--no-wait` 异步投递长实验任务，需要目标项目在 Codex 桌面端先存在一个聊天。
+两条通道在收发消息时都完全在后台运行，不会抢占鼠标或窗口焦点，对话都实时可见，且均已支持针对全新本地目录自动建目录、信任项目并开启新的桌面可见聊天。通道 1A 通过插件内置 MCP 提供结构化工具调用、持久化 `requestId` 去重与可选 `model`/`thinking` 参数；通道 1B 通过 Python 脚本直接驱动，支持 `--no-wait` 异步投递长实验任务与超长正文自动转文件引用，未启动原生中继时仍可零依赖直连官方 `codex queue`。
 
 </details>
 

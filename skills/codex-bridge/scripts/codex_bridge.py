@@ -18,9 +18,11 @@ from desktop_bridge import (
     desktop_lock,
     find_agent_desktop,
     is_desktop_app_running,
+    is_native_relay_available,
     list_desktop_threads,
     normalize_path,
     read_history,
+    relay_socket_path,
     same_path,
     send_desktop,
     supports_queue,
@@ -270,6 +272,7 @@ def cmd_check(args: argparse.Namespace) -> int:
     }
     if not args.exec:
         cwd = normalize_path(args.cwd)
+        relay_ok = is_native_relay_available()
         queue_ok = supports_queue(codex_bin)
         app_server_ok = False
         app_server_error = None
@@ -281,8 +284,11 @@ def cmd_check(args: argparse.Namespace) -> int:
 
         payload["desktop"] = DESKTOP_APP
         payload["desktop_app_running"] = is_desktop_app_running()
+        payload["native_relay_available"] = relay_ok
+        payload["native_relay_socket"] = relay_socket_path()
         payload["queue_supported"] = queue_ok
         payload["app_server_ok"] = app_server_ok
+        payload["can_create_new_chat_without_ui"] = bool(app_server_ok and (relay_ok or queue_ok))
         if app_server_error:
             payload["app_server_error"] = app_server_error
 
@@ -295,6 +301,12 @@ def cmd_check(args: argparse.Namespace) -> int:
             payload["desktop_permissions"] = desktop_command("status")["permissions"]
             if payload["desktop_permissions"]["accessibility"]["state"] != "granted":
                 raise PermissionError("请为运行 Gemini 的宿主应用授予系统辅助功能权限")
+        elif requested == "relay":
+            if not relay_ok:
+                raise RuntimeError(f"未检测到运行中的 Codex 原生中继（{relay_socket_path()}）")
+            if not app_server_ok:
+                raise RuntimeError(f"Codex app-server 握手失败：{app_server_error}")
+            payload["desktop_transport"] = "relay"
         elif requested == "queue":
             if not queue_ok:
                 raise RuntimeError(f"当前 Codex CLI（{codex_bin}）不支持 `codex queue`")
@@ -302,7 +314,9 @@ def cmd_check(args: argparse.Namespace) -> int:
                 raise RuntimeError(f"Codex app-server 握手失败：{app_server_error}")
             payload["desktop_transport"] = "queue"
         else:
-            if queue_ok and app_server_ok:
+            if relay_ok and app_server_ok:
+                payload["desktop_transport"] = "relay"
+            elif queue_ok and app_server_ok:
                 payload["desktop_transport"] = "queue"
             elif os.name != "nt" and ui_bin:
                 payload["desktop_transport"] = "ui"
@@ -311,8 +325,8 @@ def cmd_check(args: argparse.Namespace) -> int:
                     raise PermissionError("请为运行 Gemini 的宿主应用授予系统辅助功能权限")
             else:
                 raise RuntimeError(
-                    f"原生桌面桥接自检未通过（queue_supported={queue_ok}, app_server_ok={app_server_ok}, "
-                    f"app_server_error={app_server_error}）"
+                    f"原生桌面桥接自检未通过（native_relay_available={relay_ok}, queue_supported={queue_ok}, "
+                    f"app_server_ok={app_server_ok}, app_server_error={app_server_error}）"
                 )
 
     print(json.dumps(payload, ensure_ascii=False, indent=2))
@@ -340,9 +354,14 @@ def cmd_threads(args: argparse.Namespace) -> int:
 
 def cmd_send(args: argparse.Namespace) -> int:
     codex_bin = resolve_codex_binary(args.codex_bin)
-    cwd = normalize_path(args.cwd)
+    target_cwd = pathlib.Path(args.cwd).expanduser()
+    dir_created = False
+    if args.create_dir and not target_cwd.exists():
+        target_cwd.mkdir(parents=True, exist_ok=True)
+        dir_created = True
+    cwd = normalize_path(target_cwd)
     if not cwd.is_dir():
-        raise NotADirectoryError(f"工作目录不存在: {cwd}")
+        raise NotADirectoryError(f"工作目录不存在: {cwd}（可传入 --create-dir 自动创建）")
 
     if args.message_file == "-":
         raw_message = sys.stdin.buffer.read()
@@ -365,16 +384,21 @@ def cmd_send(args: argparse.Namespace) -> int:
     )
     session_dir.mkdir(parents=True, exist_ok=True)
     with desktop_lock(session_dir / "session.lock"):
-        return send_locked(args, codex_bin, cwd, message_text, session_dir)
+        return send_locked(args, codex_bin, cwd, message_text, session_dir, dir_created=dir_created)
 
 
-def send_locked(args, codex_bin, cwd, message_text, session_dir) -> int:
+def send_locked(args, codex_bin, cwd, message_text, session_dir, dir_created: bool = False) -> int:
     session_file = session_dir / "session.json"
     state = load_session_state(session_file)
     if state.get("cwd") and not same_path(state["cwd"], cwd):
         raise ValueError("此桥接目录已绑定其他项目，请使用该项目对应的 --session-dir")
 
     backend = "exec" if args.exec else "desktop"
+
+    if args.new_chat and args.thread_id:
+        raise ValueError("--new-chat 不能与 --thread-id 同时指定")
+    if args.new_chat and state.get("codex_thread_id"):
+        raise ValueError("当前 --session-dir 已绑定已有聊天，请使用新的 --session-dir 创建新聊天")
 
     effective_thread_id = args.thread_id or state.get("codex_thread_id")
     turn_number = len(state["turns"]) + 1
@@ -394,6 +418,8 @@ def send_locked(args, codex_bin, cwd, message_text, session_dir) -> int:
 
     transport = "exec"
     queue_id = None
+    project_id = None
+    thread_created = False
     referenced_only = False
 
     if not args.exec:
@@ -409,6 +435,8 @@ def send_locked(args, codex_bin, cwd, message_text, session_dir) -> int:
         codex_turn_id = result["turn_id"]
         transport = result["transport"]
         queue_id = result.get("queue_id")
+        project_id = result.get("project_id")
+        thread_created = bool(result.get("thread_created", False))
         referenced_only = bool(result.get("referenced_only", False))
 
         if result["status"] == "queued":
@@ -419,6 +447,9 @@ def send_locked(args, codex_bin, cwd, message_text, session_dir) -> int:
                 "session_file": str(session_file),
                 "codex_thread_id": final_thread_id,
                 "chat_url": thread_url(final_thread_id) if final_thread_id else None,
+                "project_id": project_id,
+                "dir_created": dir_created,
+                "thread_created": thread_created,
                 "turn": turn_number,
                 "backend": backend,
                 "transport": transport,
@@ -434,7 +465,9 @@ def send_locked(args, codex_bin, cwd, message_text, session_dir) -> int:
             return 0
     else:
         if args.no_wait:
-            raise ValueError("--no-wait 仅支持桌面队列模式，不支持 --exec")
+            raise ValueError("--no-wait 仅支持桌面模式，不支持 --exec")
+        if args.new_chat or args.title or args.no_trust:
+            raise ValueError("--new-chat、--title 与 --no-trust 仅支持桌面模式，不支持 --exec")
         if state.get("backend") == "desktop" or state.get("pending"):
             raise ValueError("--exec 仅支持非交互会话，请为其使用独立的桥接目录")
         if effective_thread_id:
@@ -458,6 +491,9 @@ def send_locked(args, codex_bin, cwd, message_text, session_dir) -> int:
         "backend": backend,
         "transport": transport,
         "queue_id": queue_id,
+        "project_id": project_id,
+        "dir_created": dir_created,
+        "thread_created": thread_created,
         "referenced_only": referenced_only if not args.exec else False,
         "sandbox": args.sandbox if args.exec else None,
         "requested_scope": None if args.exec else args.sandbox,
@@ -629,14 +665,14 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--codex-bin", help="手动指定 codex 可执行文件绝对路径")
     subparsers = parser.add_subparsers(dest="command", required=True)
 
-    check_parser = subparsers.add_parser("check", help="检查本地 Codex 原生队列通道、app-server 与版本")
+    check_parser = subparsers.add_parser("check", help="检查本地 Codex 原生中继、队列通道、app-server 与版本")
     check_parser.add_argument("--exec", action="store_true", help="只检查非交互 CLI 模式")
     check_parser.add_argument("--cwd", default=os.getcwd(), help="用于测试 app-server 握手的工作目录")
     check_parser.add_argument(
         "--transport",
-        choices=["auto", "queue", "ui"],
+        choices=["auto", "relay", "queue", "ui"],
         default="auto",
-        help="桌面检查模式：auto（默认优先官方 codex queue）、queue、ui（仅 macOS agent-desktop）",
+        help="桌面检查模式：auto（默认检测原生中继与官方 codex queue）、relay、queue、ui（仅 macOS agent-desktop）",
     )
     check_parser.set_defaults(func=cmd_check)
 
@@ -650,14 +686,14 @@ def build_parser() -> argparse.ArgumentParser:
     send_parser.add_argument("--exec", action="store_true", help="明确使用独立的非交互 CLI 会话")
     send_parser.add_argument(
         "--transport",
-        choices=["auto", "queue", "ui"],
+        choices=["auto", "relay", "queue", "ui"],
         default="auto",
-        help="桌面投递通道：auto（默认优先官方 codex queue）、queue、ui（仅 macOS agent-desktop）",
+        help="桌面投递通道：auto（已有聊天优先 queue，新建聊天优先 relay）、relay、queue、ui（仅 macOS agent-desktop）",
     )
     send_parser.add_argument(
         "--no-wait",
         action="store_true",
-        help="桌面队列模式投递后立即返回 queued 回执，不阻塞等待本轮完成（适合长实验任务）",
+        help="桌面模式投递后立即返回 queued 回执，不阻塞等待本轮完成（适合长实验任务）",
     )
     send_parser.add_argument(
         "--open",
@@ -665,7 +701,23 @@ def build_parser() -> argparse.ArgumentParser:
         help="投递后尝试通过 codex://threads/<id> 唤起对应桌面聊天窗口",
     )
     send_parser.add_argument("--cwd", default=os.getcwd(), help="Codex 运行工作目录")
-    send_parser.add_argument("--project-name", help="新建聊天时用于核对的桌面项目名称，默认使用目录名称")
+    send_parser.add_argument(
+        "--create-dir",
+        action="store_true",
+        help="当 --cwd 目录不存在时自动创建该目录，并作为新项目打开可见聊天",
+    )
+    send_parser.add_argument(
+        "--new-chat",
+        action="store_true",
+        help="在 --cwd 中直接创建新的 Codex 桌面可见聊天（无需预先在界面手动新建）",
+    )
+    send_parser.add_argument("--title", help="新建桌面聊天时指定的聊天标题")
+    send_parser.add_argument(
+        "--no-trust",
+        action="store_true",
+        help="新建桌面聊天时不自动将目录写入 Codex 受信任项目配置",
+    )
+    send_parser.add_argument("--project-name", help="新建聊天或项目时使用的桌面项目名称，默认使用目录名称")
     send_parser.add_argument("--session-dir", help="会话目录，复用同一目录即可自动续接线程")
     send_parser.add_argument("--thread-id", help="指定需要续接的 Codex 桌面聊天 UUID")
     send_parser.add_argument(

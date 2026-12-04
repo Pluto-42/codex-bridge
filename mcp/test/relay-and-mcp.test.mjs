@@ -9,11 +9,14 @@ import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 
+import { parse as parseToml } from "smol-toml";
+
 import {
   NativeDesktopRelayClient,
   NativeToolsClient,
   RelaySocketServer,
   decodeNativeToolResult,
+  ensureProjectTrustedInConfig,
   nativeDesktopOperationParams,
   validateDesktopOperation,
 } from "../native-relay-core.mjs";
@@ -299,11 +302,89 @@ test("原生管道、伴生中继服务与内置 MCP 服务器全链路端到端
     assert.equal(mismatch.isError, true);
     assert.equal(JSON.parse(mismatch.content[0].text).code, "THREAD_CWD_MISMATCH");
     assert.equal(sendCount, 1);
+
+    // 禁止自动创建目录时，不存在的目录必须拒绝
+    const forbiddenNewDir = path.join(workDir, "must-not-exist");
+    const denied = await mcpClient.callTool({
+      name: "create_codex_thread",
+      arguments: {
+        requestId: randomUUID(),
+        cwd: forbiddenNewDir,
+        createDir: false,
+        prompt: "不应创建目录",
+      },
+    });
+    assert.equal(denied.isError, true);
+    assert.equal(JSON.parse(denied.content[0].text).code, "INVALID_CWD");
+    assert.equal(fs.existsSync(forbiddenNewDir), false);
+
+    // 全新未在 Codex 桌面端打开过的目录：自动建目录 + 信任 + 真实 app-server 建线程 + 中继投递首条消息
+    const brandNewDir = path.join(workDir, "brand-new-project");
+    const standaloneReqId = randomUUID();
+    const standaloneRes = await mcpClient.callTool({
+      name: "create_codex_thread",
+      arguments: {
+        requestId: standaloneReqId,
+        cwd: brandNewDir,
+        title: "全新目录首轮任务",
+        prompt: "请初始化全新目录工作区",
+      },
+    });
+    assert.equal(standaloneRes.isError ?? false, false);
+    const standaloneJson = JSON.parse(standaloneRes.content[0].text);
+    assert.equal(standaloneJson.status, "accepted");
+    assert.equal(standaloneJson.result.mode, "standalone-folder");
+    assert.equal(standaloneJson.result.dirCreated, true);
+    assert.equal(standaloneJson.result.trusted, true);
+    assert.match(standaloneJson.result.threadId, /^[0-9a-f-]{36}$/i);
+    assert.equal(fs.existsSync(brandNewDir), true);
+    assert.equal(sendCount, 2);
+
+    const parsedConfig = parseToml(fs.readFileSync(path.join(codexHomeDir, "config.toml"), "utf8"));
+    assert.equal(parsedConfig.projects[fs.realpathSync(brandNewDir)].trust_level, "trusted");
+
+    // 相同 requestId 重试全新目录创建必须命中去重缓存
+    const standaloneRetry = await mcpClient.callTool({
+      name: "create_codex_thread",
+      arguments: {
+        requestId: standaloneReqId,
+        cwd: brandNewDir,
+        title: "全新目录首轮任务",
+        prompt: "请初始化全新目录工作区",
+      },
+    });
+    const standaloneRetryJson = JSON.parse(standaloneRetry.content[0].text);
+    assert.equal(standaloneRetryJson.deduplicated, true);
+    assert.equal(sendCount, 2);
   } finally {
     await mcpClient.close();
     await relayServer.stop();
     nativeTools.close();
     await pipeServer.close();
+    fs.rmSync(workDir, { recursive: true, force: true });
+  }
+});
+
+test("ensureProjectTrustedInConfig 安全写入并保留已有 TOML 配置", () => {
+  const workDir = createShortWorkDir();
+  const codexHomeDir = path.join(workDir, "codex-cfg");
+  const targetDir = path.join(workDir, "new-workspace");
+  fs.mkdirSync(codexHomeDir, { recursive: true });
+  fs.mkdirSync(targetDir, { recursive: true });
+  const configPath = path.join(codexHomeDir, "config.toml");
+  fs.writeFileSync(configPath, 'model = "gpt-5.4"\n\n[projects."/existing/demo"]\ntrust_level = "trusted"\n', "utf8");
+
+  try {
+    const first = ensureProjectTrustedInConfig(targetDir, { env: { CODEX_HOME: codexHomeDir } });
+    assert.equal(first.updated, true);
+    const parsed = parseToml(fs.readFileSync(configPath, "utf8"));
+    assert.equal(parsed.model, "gpt-5.4");
+    assert.equal(parsed.projects["/existing/demo"].trust_level, "trusted");
+    assert.equal(parsed.projects[fs.realpathSync(targetDir)].trust_level, "trusted");
+
+    const second = ensureProjectTrustedInConfig(targetDir, { env: { CODEX_HOME: codexHomeDir } });
+    assert.equal(second.updated, false);
+  } finally {
     fs.rmSync(workDir, { recursive: true, force: true });
   }
 });

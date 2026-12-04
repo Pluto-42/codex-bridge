@@ -1,11 +1,11 @@
 {
   "name": "codex-bridge",
   "displayName": "Codex Bridge",
-  "version": "1.4.0",
-  "description": "Connect Gemini and the user to the same visible Codex desktop chat on Windows and macOS without stealing mouse or focus, combining the bundled native-relay MCP server (supports background chat creation) and zero-dependency official codex queue + app-server transport, with optional macOS UI and explicit headless CLI fallback.",
+  "version": "1.5.0",
+  "description": "Connect Gemini and the user to the same visible Codex desktop chat on Windows and macOS without stealing mouse or focus, including autonomously creating new local folders and opening new visible Codex desktop chats via the bundled native-relay MCP server or official codex app-server + relay/queue CLI transport.",
   "suggestedPrompts": [
+    "新建一个本地项目目录并在 Codex 桌面端打开新的可见聊天开始任务",
     "把当前问题完整转交给 Codex，保留原文与文件路径并把回复原样带回",
-    "在当前项目里续接同一个 Codex 聊天，读完我在桌面端的补充再把问题发给 Codex",
-    "查看当前项目已连接的 Codex 聊天和桌面打开链接"
+    "在当前项目里续接同一个 Codex 聊天，读完我在桌面端的补充再把问题发给 Codex"
   ]
 }
