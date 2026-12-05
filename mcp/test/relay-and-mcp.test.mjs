@@ -25,6 +25,15 @@ const testDir = path.dirname(fileURLToPath(import.meta.url));
 const mcpDir = path.resolve(testDir, "..");
 const pluginRoot = path.resolve(mcpDir, "..");
 
+const IS_WINDOWS = process.platform === "win32";
+
+function createTestSocketPath(workDir, label) {
+  if (IS_WINDOWS) {
+    return `\\\\.\\pipe\\codex-bridge-test-${process.pid}-${randomBytes(3).toString("hex")}-${label}`;
+  }
+  return path.join(workDir, `${label}.sock`);
+}
+
 function createShortWorkDir() {
   const base = path.join(pluginRoot, ".codex-bridge");
   fs.mkdirSync(base, { recursive: true });
@@ -98,8 +107,8 @@ test("原生管道、伴生中继服务与内置 MCP 服务器全链路端到端
   fs.mkdirSync(codexHomeDir, { recursive: true });
   fs.mkdirSync(dataDir, { recursive: true });
 
-  const nativePipePath = path.join(workDir, "n.sock");
-  const relaySockPath = path.join(workDir, "r.sock");
+  const nativePipePath = createTestSocketPath(workDir, "n");
+  const relaySockPath = createTestSocketPath(workDir, "r");
   const executorThreadId = randomUUID();
   const existingThreadId = randomUUID();
   const createdThreadId = randomUUID();
@@ -189,8 +198,10 @@ test("原生管道、伴生中继服务与内置 MCP 服务器全链路端到端
 
   await relayServer.start();
 
-  const sockMode = fs.statSync(relaySockPath).mode & 0o777;
-  assert.equal(sockMode, 0o600);
+  if (!IS_WINDOWS) {
+    const sockMode = fs.statSync(relaySockPath).mode & 0o777;
+    assert.equal(sockMode, 0o600);
+  }
 
   const directClient = new NativeDesktopRelayClient({ socketPath: relaySockPath });
   const ping = await directClient.ping();
@@ -393,8 +404,8 @@ test("伴生中继进程 native-relay-companion.mjs 真实子进程集成测试"
   const workDir = createShortWorkDir();
   const codexHomeDir = path.join(workDir, "codex");
   fs.mkdirSync(codexHomeDir, { recursive: true });
-  const nativePipePath = path.join(workDir, "np.sock");
-  const relaySockPath = path.join(workDir, "rp.sock");
+  const nativePipePath = createTestSocketPath(workDir, "np");
+  const relaySockPath = createTestSocketPath(workDir, "rp");
   const executorThreadId = randomUUID();
 
   fs.writeFileSync(
@@ -430,12 +441,13 @@ test("伴生中继进程 native-relay-companion.mjs 真实子进程集成测试"
   const client = new Client({ name: "companion-test-client", version: "1.0.0" });
   try {
     await client.connect(transport);
-    // 等待伴生进程完成与模拟原生管道连接并创建本地 socket
+    // 等待伴生进程完成与模拟原生管道连接并创建本地 socket / 命名管道
+    const probeClient = new NativeDesktopRelayClient({ socketPath: relaySockPath });
     const deadline = Date.now() + 5000;
-    while (!fs.existsSync(relaySockPath) && Date.now() < deadline) {
+    while (!probeClient.isEndpointPresent() && Date.now() < deadline) {
       await new Promise((r) => setTimeout(r, 50));
     }
-    assert.equal(fs.existsSync(relaySockPath), true);
+    assert.equal(probeClient.isEndpointPresent(), true);
 
     const status = await client.callTool({ name: "codex_bridge_relay_status", arguments: {} });
     const parsed = JSON.parse(status.content[0].text);
@@ -444,6 +456,65 @@ test("伴生中继进程 native-relay-companion.mjs 真实子进程集成测试"
     assert.equal(parsed.probe.projectCount, 1);
   } finally {
     await client.close();
+    await pipeServer.close();
+    fs.rmSync(workDir, { recursive: true, force: true });
+  }
+});
+
+test("Windows 原生管道直连回退（伴生中继未懒加载时直接命中 Codex 桌面管道）", async () => {
+  const workDir = createShortWorkDir();
+  const codexHomeDir = path.join(workDir, "codex");
+  fs.mkdirSync(codexHomeDir, { recursive: true });
+  const nativePipePath = createTestSocketPath(workDir, "direct-np");
+  const missingRelaySock = createTestSocketPath(workDir, "missing-rp");
+  const executorThreadId = randomUUID();
+  const createdThreadId = randomUUID();
+
+  fs.writeFileSync(
+    path.join(codexHomeDir, "codex-bridge-relay.json"),
+    JSON.stringify({ relayThreadId: executorThreadId }, null, 2),
+    { mode: 0o600 },
+  );
+
+  const pipeServer = await startNativePipeServer(nativePipePath, (rpc) => {
+    if (rpc.params.tool === "list_projects") {
+      return {
+        success: true,
+        structuredContent: {
+          projects: [{ projectId: "p-direct", projectKind: "local", hostId: "local", path: workDir, label: "direct" }],
+        },
+      };
+    }
+    if (rpc.params.tool === "create_thread") {
+      return {
+        success: true,
+        structuredContent: { threadId: createdThreadId, hostId: "local" },
+      };
+    }
+    return { success: false, isError: true, content: [{ type: "text", text: "unexpected" }] };
+  });
+
+  try {
+    const relayClient = new NativeDesktopRelayClient({
+      env: { ...process.env, CODEX_HOME: codexHomeDir },
+      socketPath: missingRelaySock,
+      allowWindowsDirectFallback: true,
+      discoverDirectPipe: async () => nativePipePath,
+    });
+    assert.equal(relayClient.isEndpointPresent(), false);
+
+    const ping = await relayClient.ping();
+    assert.equal(ping.result.pong, true);
+    assert.equal(relayClient.transportMode, "windows-direct");
+    assert.equal(relayClient.directPipePath, nativePipePath);
+
+    const created = await relayClient.requestDesktop("create_thread", {
+      prompt: "直接新建桌面聊天",
+      title: "直连测试",
+      target: { type: "project", projectId: "p-direct", environment: { type: "local" } },
+    });
+    assert.equal(created.result.threadId, createdThreadId);
+  } finally {
     await pipeServer.close();
     fs.rmSync(workDir, { recursive: true, force: true });
   }

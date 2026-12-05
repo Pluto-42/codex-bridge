@@ -47,7 +47,10 @@ function canonicalDirectory(dirPath) {
   if (typeof dirPath !== "string" || !path.isAbsolute(dirPath)) {
     throw new NativeRelayError(`项目路径必须是绝对路径：${dirPath}`, "INVALID_CWD");
   }
-  const resolved = fs.realpathSync(dirPath);
+  const normalizedInput = process.platform === "win32" && dirPath.startsWith("\\\\?\\")
+    ? dirPath.slice(4)
+    : dirPath;
+  const resolved = fs.realpathSync.native(normalizedInput);
   if (!fs.statSync(resolved).isDirectory()) {
     throw new NativeRelayError(`项目路径不是有效目录：${resolved}`, "INVALID_CWD");
   }
@@ -56,7 +59,12 @@ function canonicalDirectory(dirPath) {
 
 function sameDirectory(left, right) {
   try {
-    return path.relative(canonicalDirectory(left), canonicalDirectory(right)) === "";
+    const a = canonicalDirectory(left);
+    const b = canonicalDirectory(right);
+    if (process.platform === "win32") {
+      return a.toLowerCase() === b.toLowerCase();
+    }
+    return path.relative(a, b) === "";
   } catch {
     return false;
   }
@@ -217,7 +225,7 @@ export function createCodexDesktopMcpServer({
       let projectsCount = null;
       let probeError = null;
 
-      if (endpointPresent) {
+      if (endpointPresent || relay.canUseDirectFallback?.()) {
         try {
           const pingResp = await relay.ping(4000);
           ping = pingResp.result;
@@ -229,19 +237,24 @@ export function createCodexDesktopMcpServer({
       }
 
       const ready = Boolean(ping?.pong && probeError === null);
+      const transport = ready ? (relay.transportMode ?? "relay") : null;
       return {
         version: VERSION,
         platform: `${PLATFORM_LABEL} (${process.platform}/${process.arch})`,
         ready,
+        transport,
         socketPath: relay.socketPath,
         endpointPresent,
+        directPipePath: transport === "windows-direct" ? (relay.directPipePath ?? null) : null,
         relayConfigPath: relayConfigPath(env),
         executorConfigured: Boolean(config?.relayThreadId),
         codexNodeRuntime: resolveCodexDesktopNodeBin(undefined, { env }),
         projectsCount,
         probeError,
         hint: ready
-          ? "原生中继已就绪，发送消息不会抢占鼠标或窗口焦点。"
+          ? (transport === "windows-direct"
+              ? "已通过 Windows Codex 桌面端原生管道直连就绪（免等待伴生中继懒加载），发送消息不会抢占鼠标或窗口焦点。"
+              : "原生中继已就绪，发送消息不会抢占鼠标或窗口焦点。")
           : "若刚完成注册，请重启一次 Codex 桌面端以加载 codex-bridge-relay；如尚未初始化，请运行 node <plugin>/mcp/setup-relay.mjs。",
       };
     },
@@ -259,7 +272,7 @@ export function createCodexDesktopMcpServer({
         .map((item) => ({
           projectId: item.projectId,
           path: item.path,
-          name: item.name ?? path.basename(item.path ?? ""),
+          name: item.name ?? item.label ?? path.basename(item.path ?? ""),
         }));
       return { count: projects.length, projects };
     },

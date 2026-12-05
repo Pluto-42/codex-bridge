@@ -407,6 +407,66 @@ export async function resolveNativeToolsPipePath({
   return null;
 }
 
+async function readWindowsDesktopAppToolsPipes() {
+  const powershell = path.win32.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+  const script = String.raw`
+$ErrorActionPreference = 'Stop'
+$desktopPids = @(Get-CimInstance Win32_Process -Filter "Name='ChatGPT.exe' OR Name='Codex.exe'" | ForEach-Object { [int]$_.ProcessId } | Select-Object -Unique)
+$pipes = @()
+if ($desktopPids.Count -gt 0) {
+  Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
+public static class CodexDesktopPipeOwner {
+  [DllImport("kernel32.dll", SetLastError = true)]
+  public static extern bool GetNamedPipeServerProcessId(SafePipeHandle pipe, out uint serverProcessId);
+}
+'@
+  $names = @([System.IO.Directory]::GetFiles('\\.\pipe\') | Where-Object { $_ -match '^\\\\\.\\pipe\\codex-app-tools-[a-zA-Z0-9-]+$' } | Sort-Object | Select-Object -First 64)
+  foreach ($pipePath in $names) {
+    $client = $null
+    try {
+      $client = [System.IO.Pipes.NamedPipeClientStream]::new('.', $pipePath.Substring(9), [System.IO.Pipes.PipeDirection]::InOut, [System.IO.Pipes.PipeOptions]::Asynchronous)
+      $client.Connect(50)
+      $serverProcessId = [uint32]0
+      if ([CodexDesktopPipeOwner]::GetNamedPipeServerProcessId($client.SafePipeHandle, [ref]$serverProcessId) -and $desktopPids -contains [int]$serverProcessId) {
+        $pipes += @{ path = $pipePath; serverPid = [int]$serverProcessId }
+      }
+    } catch {} finally { if ($client) { $client.Dispose() } }
+  }
+}
+@{ pipes = @($pipes) } | ConvertTo-Json -Depth 4 -Compress
+`;
+  const { stdout } = await execFileAsync(powershell, ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script], {
+    timeout: 5000, maxBuffer: 128 * 1024, windowsHide: true,
+  });
+  return stdout.trim() ? JSON.parse(stdout.trim()) : null;
+}
+
+export async function discoverWindowsDirectNativeToolsPipe({
+  env = process.env,
+  platform = process.platform,
+  readDesktopPipes = readWindowsDesktopAppToolsPipes,
+  probeWindowsPipe = probeWindowsNativeToolsPipe,
+  timeoutMs = 7000,
+} = {}) {
+  if (platform !== "win32") return null;
+  if (env.CODEX_APP_TOOLS_PIPE_PATH) return env.CODEX_APP_TOOLS_PIPE_PATH;
+
+  const deadline = Date.now() + Math.max(1000, Math.min(7000, Number(timeoutMs) || 7000));
+  const snapshot = await readDesktopPipes();
+  const candidates = [...new Set((snapshot?.pipes ?? []).map((item) => item?.path).filter(Boolean))].sort();
+  for (const candidate of candidates) {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) break;
+    try {
+      if (await probeWindowsPipe(candidate, { env, timeoutMs: Math.min(3000, remaining) })) return candidate;
+    } catch {}
+  }
+  return null;
+}
+
 export class NativeToolsClient {
   constructor({
     env = process.env,
@@ -712,16 +772,41 @@ export class RelaySocketServer {
   }
 }
 
+export function isWindowsPipePresent(socketPath) {
+  if (typeof socketPath !== "string" || !socketPath.toLowerCase().startsWith("\\\\.\\pipe\\")) return false;
+  const target = socketPath.slice("\\\\.\\pipe\\".length).toLowerCase();
+  try {
+    return fs.readdirSync("\\\\.\\pipe\\").some((entry) => entry.toLowerCase() === target);
+  } catch {
+    return false;
+  }
+}
+
 export class NativeDesktopRelayClient {
-  constructor({ env = process.env, socketPath = null, timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
+  constructor({
+    env = process.env,
+    socketPath = null,
+    timeoutMs = DEFAULT_TIMEOUT_MS,
+    allowWindowsDirectFallback,
+    discoverDirectPipe = (opts) => discoverWindowsDirectNativeToolsPipe(opts),
+  } = {}) {
     this.env = env;
     this.socketPath = socketPath ?? relaySocketPath(env);
     this.timeoutMs = timeoutMs;
+    this.allowWindowsDirectFallback = allowWindowsDirectFallback
+      ?? (IS_WINDOWS && !socketPath && !env.CODEX_BRIDGE_RELAY_SOCKET && env.CODEX_BRIDGE_DIRECT_NATIVE_PIPE !== "0");
+    this.discoverDirectPipe = discoverDirectPipe;
+    this.directPipePath = null;
+    this.transportMode = "relay";
+  }
+
+  canUseDirectFallback() {
+    return Boolean(this.allowWindowsDirectFallback);
   }
 
   isEndpointPresent() {
     if (IS_WINDOWS) {
-      return typeof this.socketPath === "string" && this.socketPath.toLowerCase().startsWith("\\\\.\\pipe\\") && fs.existsSync(this.socketPath);
+      return isWindowsPipePresent(this.socketPath);
     }
     try {
       return fs.statSync(this.socketPath).isSocket();
@@ -731,12 +816,95 @@ export class NativeDesktopRelayClient {
   }
 
   async ping(timeoutMs = 5000) {
+    if (this.isEndpointPresent()) {
+      this.transportMode = "relay";
+      return this.#roundTrip({ v: RELAY_PROTOCOL_VERSION, operation: "ping", arguments: {} }, timeoutMs);
+    }
+    if (this.allowWindowsDirectFallback) {
+      return this.#directWindowsRequest("ping", {}, timeoutMs);
+    }
     return this.#roundTrip({ v: RELAY_PROTOCOL_VERSION, operation: "ping", arguments: {} }, timeoutMs);
   }
 
   async requestDesktop(operation, args = {}, { timeoutMs = this.timeoutMs } = {}) {
     validateDesktopOperation(operation, args);
+    if (this.isEndpointPresent()) {
+      this.transportMode = "relay";
+      return this.#roundTrip({ v: RELAY_PROTOCOL_VERSION, operation, arguments: args }, timeoutMs);
+    }
+    if (this.allowWindowsDirectFallback) {
+      return this.#directWindowsRequest(operation, args, timeoutMs);
+    }
     return this.#roundTrip({ v: RELAY_PROTOCOL_VERSION, operation, arguments: args }, timeoutMs);
+  }
+
+  async #directWindowsRequest(operation, args, timeoutMs) {
+    const executor = resolveRelayThreadId(this.env);
+    if (operation === "send_message_to_thread" && args.threadId === executor.threadId) {
+      throw new NativeRelayError("不能向中继专用执行线程发送用户消息", "RELAY_BAD_REQUEST");
+    }
+
+    const attempt = async (allowRediscover) => {
+      let pipePath = this.directPipePath;
+      if (pipePath && IS_WINDOWS && !isWindowsPipePresent(pipePath)) {
+        pipePath = null;
+        this.directPipePath = null;
+      }
+      if (!pipePath) {
+        pipePath = await this.discoverDirectPipe({ env: this.env, timeoutMs: Math.min(7000, timeoutMs) });
+      }
+      if (!pipePath) {
+        throw new NativeRelayError(
+          `无法连接 Codex 原生中继 ${this.socketPath}，且未检测到运行中的 Codex 桌面端原生管道（codex-app-tools-*）。请确认 Codex 桌面端已启动。`,
+          "RELAY_UNREACHABLE",
+        );
+      }
+
+      const client = new NativeToolsClient({ env: this.env, socketPath: pipePath, timeoutMs });
+      try {
+        const nativeOp = operation === "ping" ? "list_projects" : operation;
+        const nativeArgs = operation === "ping" ? {} : args;
+        const nativeResult = await client.dispatchDesktop({
+          executorThreadId: executor.threadId,
+          operation: nativeOp,
+          arguments: nativeArgs,
+        });
+        const decoded = decodeNativeToolResult(nativeResult);
+        this.directPipePath = pipePath;
+        this.transportMode = "windows-direct";
+        if (operation === "ping") {
+          if (!Array.isArray(decoded?.projects)) {
+            throw new NativeRelayError("Codex 桌面原生管道探测返回异常", "NATIVE_BAD_RESPONSE");
+          }
+          return {
+            ok: true,
+            v: RELAY_PROTOCOL_VERSION,
+            operation: "ping",
+            executorThreadId: executor.threadId,
+            transport: "windows-direct",
+            result: { pong: true },
+          };
+        }
+        return {
+          ok: true,
+          v: RELAY_PROTOCOL_VERSION,
+          operation,
+          executorThreadId: executor.threadId,
+          transport: "windows-direct",
+          result: decoded,
+        };
+      } catch (err) {
+        if (allowRediscover && !err?.reachedCompanion && err?.code === "NATIVE_PIPE_UNAVAILABLE") {
+          this.directPipePath = null;
+          return attempt(false);
+        }
+        throw err;
+      } finally {
+        client.close();
+      }
+    };
+
+    return attempt(true);
   }
 
   #roundTrip(request, timeoutMs) {
