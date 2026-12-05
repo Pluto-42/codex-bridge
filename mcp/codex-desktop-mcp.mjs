@@ -28,19 +28,18 @@ function ensureDirectory(dirPath, { createDir = false } = {}) {
   if (typeof dirPath !== "string" || !path.isAbsolute(dirPath)) {
     throw new NativeRelayError(`项目路径必须是绝对路径：${dirPath}`, "INVALID_CWD");
   }
+  const normalizedInput = process.platform === "win32" && dirPath.startsWith("\\\\?\\")
+    ? dirPath.slice(4)
+    : dirPath;
   let dirCreated = false;
-  if (!fs.existsSync(dirPath)) {
+  if (!fs.existsSync(normalizedInput)) {
     if (!createDir) {
-      throw new NativeRelayError(`项目目录不存在：${dirPath}（如需自动新建目录，请传入 createDir: true）`, "INVALID_CWD");
+      throw new NativeRelayError(`项目目录不存在：${normalizedInput}（如需自动新建目录，请传入 createDir: true）`, "INVALID_CWD");
     }
-    fs.mkdirSync(dirPath, { recursive: true });
+    fs.mkdirSync(normalizedInput, { recursive: true });
     dirCreated = true;
   }
-  const resolved = fs.realpathSync(dirPath);
-  if (!fs.statSync(resolved).isDirectory()) {
-    throw new NativeRelayError(`项目路径不是有效目录：${resolved}`, "INVALID_CWD");
-  }
-  return { path: resolved, dirCreated };
+  return { path: canonicalDirectory(normalizedInput), dirCreated };
 }
 
 function canonicalDirectory(dirPath) {

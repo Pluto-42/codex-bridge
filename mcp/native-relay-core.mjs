@@ -1062,8 +1062,15 @@ async function withAppServerSession(codexBin, { cwd = homeDir(), env = process.e
   }
 }
 
+function canonicalLocalPath(targetPath) {
+  const normalized = IS_WINDOWS && typeof targetPath === "string" && targetPath.startsWith("\\\\?\\")
+    ? targetPath.slice(4)
+    : targetPath;
+  return fs.realpathSync.native(normalized);
+}
+
 export function ensureProjectTrustedInConfig(projectPath, { env = process.env } = {}) {
-  const canonical = fs.realpathSync(projectPath);
+  const canonical = canonicalLocalPath(projectPath);
   const configPath = path.join(codexHome(env), "config.toml");
   fs.mkdirSync(path.dirname(configPath), { recursive: true });
 
@@ -1100,8 +1107,8 @@ export function ensureProjectTrustedInConfig(projectPath, { env = process.env } 
 
 function sameNormalizedPath(left, right) {
   try {
-    const a = fs.realpathSync(left);
-    const b = fs.realpathSync(right);
+    const a = canonicalLocalPath(left);
+    const b = canonicalLocalPath(right);
     if (IS_WINDOWS) return a.toLowerCase() === b.toLowerCase();
     return path.relative(a, b) === "";
   } catch {
@@ -1122,7 +1129,7 @@ export async function createStandaloneDesktopThread(
     env = process.env,
   },
 ) {
-  const canonical = fs.realpathSync(cwd);
+  const canonical = canonicalLocalPath(cwd);
   let trusted = false;
   if (trustFolder) {
     ensureProjectTrustedInConfig(canonical, { env });
